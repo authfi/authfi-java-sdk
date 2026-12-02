@@ -61,9 +61,14 @@ class DPoPFlowTest {
             StandardCharsets.UTF_8), Map.class);
     }
 
-    private static String thumbprintOf(String proof) throws Exception {
-        return JWK.parse(new Gson().toJson(SignedJWT.parse(proof).getHeader().getJWK().toJSONObject()))
-            .computeThumbprint().toString();
+    /** Unchecked, so a server handler can call it. */
+    private static String thumbprintOf(String proof) {
+        try {
+            return JWK.parse(new Gson().toJson(SignedJWT.parse(proof).getHeader().getJWK().toJSONObject()))
+                .computeThumbprint().toString();
+        } catch (java.text.ParseException | com.nimbusds.jose.JOSEException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String sha256(String s) throws Exception {
@@ -144,6 +149,25 @@ class DPoPFlowTest {
         assertEquals("GET", c.get("htm"));
         assertEquals(base + "/approvals/ap-1", c.get("htu"));
         assertEquals(thumbprintOf(mint.proof()), thumbprintOf(call.proof()), "one key for the mint and the call");
+    }
+
+    @Test
+    void aCallerThatSendsItsOwnRequestSignsItAndLearnsTheNonce() throws Exception {
+        resourceNonce = true;
+        start();
+        var http = transport();
+        String url = base + "/approvals/ap-9?x=1";
+        Map<String, String> first = http.agentAuthorization("get", url);
+        assertTrue(first.get("Authorization").startsWith("DPoP "));
+        Map<String, Object> c = claims(first.get("DPoP"));
+        assertEquals(base + "/approvals/ap-9", c.get("htu"));
+        assertEquals("GET", c.get("htm"));
+        assertFalse(c.containsKey("nonce"));
+        assertTrue(http.agentLearnNonce(url, 401, "DPoP error=\"use_dpop_nonce\"", "res-nonce-1"));
+        Map<String, String> second = http.agentAuthorization("GET", url);
+        assertEquals("res-nonce-1", claims(second.get("DPoP")).get("nonce"));
+        assertNotEquals(c.get("jti"), claims(second.get("DPoP")).get("jti"));
+        assertFalse(http.agentLearnNonce(url, 200, null, "res-nonce-2"), "a success is not a challenge");
     }
 
     @Test

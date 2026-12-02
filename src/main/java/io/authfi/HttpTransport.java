@@ -277,6 +277,32 @@ public class HttpTransport {
         return body + "&client_secret=" + URLEncoder.encode(config.agentSecret(), StandardCharsets.UTF_8);
     }
 
+    /**
+     * The headers to send {@code method url} as the agent: {@code Authorization: DPoP <token>} with a fresh
+     * proof for this attempt, or Bearer when the platform left the token unbound.
+     *
+     * @return the headers; make a new set for every attempt, since a proof is good once
+     */
+    public Map<String, String> agentAuthorization(String method, String url) {
+        String token = agentToken();
+        return DPoP.authorizationHeaders(token, agentKey, method, url, nowSeconds(), nonces.get(url));
+    }
+
+    /**
+     * Keeps the nonce a server sent for {@code url}'s origin and says whether it refused the request for want
+     * of one, so the caller sends it again once with {@link #agentAuthorization}.
+     *
+     * @return true when the request should be sent again with a new proof
+     */
+    public boolean agentLearnNonce(String url, int status, String wwwAuthenticate, String nonceHeader) {
+        if (!DPoP.isNonceChallenge(status, nonceHeader, wwwAuthenticate, null)) {
+            nonces.remember(url, nonceHeader);
+            return false;
+        }
+        nonces.remember(url, nonceHeader);
+        return agentKey != null;
+    }
+
     private static long nowSeconds() {
         return System.currentTimeMillis() / 1000L;
     }
