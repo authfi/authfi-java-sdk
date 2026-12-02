@@ -3,6 +3,9 @@ package io.authfi;
 import com.google.gson.Gson;
 import io.authfi.agent.AgentDiscovery;
 import io.authfi.agent.ClientAssertion;
+import io.authfi.dpop.DPoP;
+import io.authfi.dpop.DPoPKey;
+import io.authfi.dpop.NonceCache;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -28,6 +31,9 @@ public class HttpTransport {
 
     private volatile String cachedAgentToken;
     private volatile long agentTokenExpiry;
+    /** The key the cached agent token is bound to; null while the token is a plain Bearer one. */
+    private volatile DPoPKey agentKey;
+    private final NonceCache nonces = new NonceCache();
     private volatile Set<String> cachedAgentCapabilities = Collections.emptySet();
     /** The discovery document, read once. See AgentDiscovery for why this is not constructed. */
     private volatile AgentDiscovery discovery;
@@ -206,38 +212,39 @@ public class HttpTransport {
                     + "An agent registered with a public JWK is issued no secret.", 401);
         }
 
-        String body = "grant_type=client_credentials"
-            + "&client_id=" + URLEncoder.encode(config.agentId(), StandardCharsets.UTF_8);
-
-        if (config.hasAgentKey()) {
-            // private_key_jwt. The audience is the token endpoint: the server checks it, so an
-            // assertion signed for this endpoint cannot be replayed at another one.
-            // The audience is the endpoint we are actually posting to — the server checks it, so a
-            // constructed URL here would sign for somewhere the request never goes.
-            String assertion = ClientAssertion.build(
-                config.agentId(), agentTokenUrl(), config.agentKeyId(), config.agentPrivateKey());
-            body += "&client_assertion_type=" + URLEncoder.encode(ClientAssertion.TYPE, StandardCharsets.UTF_8)
-                + "&client_assertion=" + URLEncoder.encode(assertion, StandardCharsets.UTF_8);
-        } else {
-            // Legacy. The agent's stored RECORD decides which credential is acceptable, so this
-            // succeeds only for an agent that was registered without a key.
-            body += "&client_secret=" + URLEncoder.encode(config.agentSecret(), StandardCharsets.UTF_8);
-        }
-
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create(agentTokenUrl()))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .POST(HttpRequest.BodyPublishers.ofString(body))
-            .build();
+        String url = agentTokenUrl();
+        DPoPKey key = DPoP.keyFor(agentDiscovery().dpopSigningAlgValuesSupported());
 
         try {
-            var res = client.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = null;
+            // A DPoP nonce challenge is answered once, with a fresh assertion and a fresh proof.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var req = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(agentTokenBody(url)));
+                if (key != null) {
+                    req.header("DPoP", key.proof("POST", url, nowSeconds(), null, nonces.get(url)));
+                }
+                res = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
+                String nonce = res.headers().firstValue(DPoP.NONCE_HEADER).orElse(null);
+                nonces.remember(url, nonce);
+                if (attempt == 0 && key != null && DPoP.isNonceChallenge(res.statusCode(), nonce,
+                    res.headers().firstValue("WWW-Authenticate").orElse(null), res.body())) {
+                    continue;
+                }
+                break;
+            }
             if (res.statusCode() >= 400) {
                 throw new AuthFIException("Agent token request failed: " + config.scrub(res.body()), res.statusCode());
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> tokenMap = gson.fromJson(res.body(), Map.class);
-            cachedAgentToken = (String) tokenMap.get("access_token");
+            String accessToken = (String) tokenMap.get("access_token");
+            // A token bound to a key we do not hold is refused before it is cached.
+            DPoPKey bound = DPoP.boundKey((String) tokenMap.get("token_type"), accessToken, key);
+            cachedAgentToken = accessToken;
+            agentKey = bound;
             Number expiresIn = (Number) tokenMap.getOrDefault("expires_in", 3600);
             agentTokenExpiry = System.currentTimeMillis() / 1000 + expiresIn.longValue();
 
@@ -252,6 +259,58 @@ public class HttpTransport {
             throw e;
         } catch (Exception e) {
             throw new AuthFIException("Agent token request failed", e);
+        }
+    }
+
+    /** The form body of one token attempt, with an assertion made for this attempt (each is single-use). */
+    private String agentTokenBody(String url) {
+        String body = "grant_type=client_credentials"
+            + "&client_id=" + URLEncoder.encode(config.agentId(), StandardCharsets.UTF_8);
+        if (config.hasAgentKey()) {
+            // private_key_jwt. The audience is the endpoint actually posted to: the server checks it.
+            String assertion = ClientAssertion.build(
+                config.agentId(), url, config.agentKeyId(), config.agentPrivateKey());
+            return body + "&client_assertion_type=" + URLEncoder.encode(ClientAssertion.TYPE, StandardCharsets.UTF_8)
+                + "&client_assertion=" + URLEncoder.encode(assertion, StandardCharsets.UTF_8);
+        }
+        // Legacy: the agent's stored record decides which credential is acceptable.
+        return body + "&client_secret=" + URLEncoder.encode(config.agentSecret(), StandardCharsets.UTF_8);
+    }
+
+    private static long nowSeconds() {
+        return System.currentTimeMillis() / 1000L;
+    }
+
+    /**
+     * Sends a request as the agent: {@code DPoP <token>} with a proof of the bound key, or Bearer for a
+     * token the platform left unbound. A nonce challenge is answered once with a fresh proof.
+     */
+    private String sendAsAgent(String method, String url, String contentType,
+                               HttpRequest.BodyPublisher body, String label) {
+        try {
+            for (int attempt = 0; ; attempt++) {
+                String token = agentToken();
+                DPoPKey key = agentKey;
+                var req = HttpRequest.newBuilder().uri(URI.create(url)).method(method, body);
+                if (contentType != null) req.header("Content-Type", contentType);
+                DPoP.authorizationHeaders(token, key, method, url, nowSeconds(), nonces.get(url))
+                    .forEach(req::header);
+                var res = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
+                String nonce = res.headers().firstValue(DPoP.NONCE_HEADER).orElse(null);
+                nonces.remember(url, nonce);
+                if (attempt == 0 && key != null && DPoP.isNonceChallenge(res.statusCode(), nonce,
+                    res.headers().firstValue("WWW-Authenticate").orElse(null), res.body())) {
+                    continue;
+                }
+                if (res.statusCode() >= 400) {
+                    throw new AuthFIException("API error (" + label + "): " + config.scrub(res.body()), res.statusCode());
+                }
+                return res.body();
+            }
+        } catch (AuthFIException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuthFIException("API request failed (" + label + "): " + e.getMessage(), e);
         }
     }
 
@@ -332,12 +391,7 @@ public class HttpTransport {
             throw new AuthFIException("This deployment advertises no approval endpoint.", 501);
         }
         String url = template.replace("{id}", URLEncoder.encode(approvalId, StandardCharsets.UTF_8));
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create(url))
-            .header("Authorization", "Bearer " + agentToken())
-            .GET()
-            .build();
-        return send(req, "GET " + url);
+        return sendAsAgent("GET", url, null, HttpRequest.BodyPublishers.noBody(), "GET " + url);
     }
 
     /** Capabilities granted to this agent, populated as a side effect of {@link #agentToken()}. */
@@ -393,17 +447,10 @@ public class HttpTransport {
 
     private String agentRequest(String method, String path, Object body) {
         String url = config.v1Url() + path;
-        var builder = HttpRequest.newBuilder()
-            .uri(URI.create(url))
-            .header("Authorization", "Bearer " + agentToken())
-            .header("Content-Type", "application/json");
-
         HttpRequest.BodyPublisher publisher = body != null
             ? HttpRequest.BodyPublishers.ofString(gson.toJson(body))
             : HttpRequest.BodyPublishers.noBody();
-        builder.method(method, publisher);
-
-        return send(builder.build(), method + " " + url);
+        return sendAsAgent(method, url, "application/json", publisher, method + " " + url);
     }
 
     private String send(HttpRequest req, String label) {

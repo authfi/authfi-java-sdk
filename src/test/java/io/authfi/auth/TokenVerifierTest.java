@@ -150,7 +150,7 @@ class TokenVerifierTest {
         assertRefused("token_signature_invalid", v, sign(forger, JWSAlgorithm.EdDSA, "at+jwt", goodClaims().build()));
         // Header says RS256 but names the Ed25519 key.
         RSAKey rsaWithEdKid = new RSAKeyGenerator(2048).keyID("ed1").generate();
-        assertRefused("token_signature_invalid", v, sign(rsaWithEdKid, JWSAlgorithm.RS256, "at+jwt", goodClaims().build()));
+        assertRefused("token_key_unknown", v, sign(rsaWithEdKid, JWSAlgorithm.RS256, "at+jwt", goodClaims().build()));
     }
 
     @Test
@@ -160,7 +160,7 @@ class TokenVerifierTest {
         var v = TokenVerifier.builder(testConfig()).audience(AUD)
             .keys(new ImmutableJWKSet<>(new JWKSet(withDeclaredAlg.toPublicJWK()))).build();
         // The key is published for RS256 only; PS256 over the same key must not verify.
-        assertRefused("token_signature_invalid", v, sign(withDeclaredAlg, JWSAlgorithm.PS256, "at+jwt", goodClaims().build()));
+        assertRefused("token_key_unknown", v, sign(withDeclaredAlg, JWSAlgorithm.PS256, "at+jwt", goodClaims().build()));
         assertEquals("usr_1", v.verify(sign(withDeclaredAlg, JWSAlgorithm.RS256, "at+jwt", goodClaims().build())).sub());
     }
 

@@ -46,11 +46,14 @@ public final class AgentDiscovery {
     private final String requestApprovalEndpoint;
     private final String approvalEndpoint;
     private final String issuer;
+    private final List<String> dpopAlgs;
 
     private AgentDiscovery(String tokenEndpoint, String backchannelEndpoint,
                            List<String> authMethods, List<String> grantTypes,
-                           String requestApprovalEndpoint, String approvalEndpoint, String issuer) {
+                           String requestApprovalEndpoint, String approvalEndpoint, String issuer,
+                           List<String> dpopAlgs) {
         this.issuer = issuer;
+        this.dpopAlgs = dpopAlgs;
         this.requestApprovalEndpoint = requestApprovalEndpoint;
         this.approvalEndpoint = approvalEndpoint;
         this.tokenEndpoint = tokenEndpoint;
@@ -90,6 +93,11 @@ public final class AgentDiscovery {
 
     public List<String> grantTypesSupported() {
         return grantTypes;
+    }
+
+    /** The DPoP proof algorithms the project accepts (RFC 9449 section 5.1); empty when it lists none. */
+    public List<String> dpopSigningAlgValuesSupported() {
+        return dpopAlgs;
     }
 
     /**
@@ -147,7 +155,8 @@ public final class AgentDiscovery {
         return new AgentDiscovery(secure(token, "token endpoint"), secure(backchannel, "backchannel endpoint"), methods,
             strings(methodsDoc.get("grant_types_supported")),
             secure(str(ep.get("request_approval")), "approval endpoint"),
-            secure(str(ep.get("approval")), "approval status endpoint"), issuerOf(as, agent));
+            secure(str(ep.get("approval")), "approval status endpoint"), issuerOf(as, agent),
+            strings(methodsDoc.get("dpop_signing_alg_values_supported")));
     }
 
     /** The document, or null when the deployment does not serve it (404). Any other failure is thrown, so a transient error is never cached as "absent". */

@@ -58,6 +58,68 @@ public record AuthFIClaims(
         return raw.get("act") instanceof Map<?, ?> act && act.get("sub") != null ? act.get("sub").toString() : "";
     }
 
+    /** A party named by a claim: its kind ({@code user}, {@code app} or {@code agent}) and id. */
+    public record Party(String kind, String id) {
+        @Override
+        public String toString() {
+            return kind + ":" + id;
+        }
+    }
+
+    private static Party party(String value, String fallback) {
+        for (String kind : List.of("user", "app", "agent")) {
+            if (value.startsWith(kind + ":")) return new Party(kind, value.substring(kind.length() + 1));
+        }
+        return value.startsWith("agt_") ? new Party("agent", value) : new Party(fallback, value);
+    }
+
+    private boolean typedSubject() {
+        return sub.startsWith("user:") || sub.startsWith("app:") || sub.startsWith("agent:");
+    }
+
+    /** The agent acting for the subject, or null when the token is not delegated. */
+    public Party actorPrincipal() {
+        return raw.get("act") instanceof Map<?, ?> act && act.get("sub") instanceof String s ? party(s, "app") : null;
+    }
+
+    /** Who the token is for: the subject, with its kind read from a typed subject, an {@code agt_} id or the client id. */
+    public Party principal() {
+        if (sub.startsWith("agt_")) return party(sub, "agent");
+        if (!typedSubject() && actorPrincipal() == null && !clientId().isEmpty() && sub.equals(clientId())) {
+            return party(sub, "app");
+        }
+        return party(sub, "user");
+    }
+
+    /** The shape of the token: {@code person}, {@code machine}, {@code agent} or {@code delegated}. */
+    public String tokenKind() {
+        Party actor = actorPrincipal();
+        if (sub.startsWith("user:") || (actor != null && !typedSubject())) {
+            return actor != null ? "delegated" : "person";
+        }
+        if (typedSubject()) return "agent".equals(principal().kind()) ? "agent" : "machine";
+        if (sub.startsWith("agt_")) return "agent";
+        if (!clientId().isEmpty() && sub.equals(clientId())) return "machine";
+        return "person";
+    }
+
+    /** The {@code client_id} claim, or empty. The {@code azp} claim is not a client id. */
+    public String clientId() {
+        return raw.get("client_id") instanceof String s ? s : "";
+    }
+
+    /** The space-separated {@code scope} claim as a set. The {@code scp} claim is not read. */
+    public java.util.Set<String> scopes() {
+        Object v = raw.get("scope");
+        if (v instanceof String s) {
+            return s.isBlank() ? java.util.Set.of() : java.util.Set.copyOf(List.of(s.trim().split("\\s+")));
+        }
+        if (v instanceof List<?> l) {
+            return l.stream().filter(String.class::isInstance).map(String.class::cast).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        }
+        return java.util.Set.of();
+    }
+
     public boolean hasPermission(String permission) {
         return permissions.contains(permission);
     }

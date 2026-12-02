@@ -169,6 +169,15 @@ else if (decision instanceof Approval.Expired e) { ... }
 else if (decision instanceof Approval.TimedOut t) { ... }
 ```
 
+### DPoP: tokens bound to the agent's key
+
+The agent's token is sender-constrained (RFC 9449). `agentAuth().token()` and every call the SDK makes as
+the agent send a DPoP proof made with a per-process key (Ed25519, or P-256 when the project lists only
+`ES256`); a token the platform binds to that key is sent as `Authorization: DPoP <token>` with a fresh
+proof for each attempt, and a server nonce (`use_dpop_nonce`) is answered once. A token bound to a key this
+process does not hold is refused with `dpop_binding_mismatch` and is not kept. A token the platform leaves
+unbound stays Bearer.
+
 ### User portal — managing the agents one has authorized
 
 In the user-facing web app:

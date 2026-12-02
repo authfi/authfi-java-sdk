@@ -69,6 +69,7 @@ public class TokenVerifier {
     private final String expectedTenantId;
     private final long leewayMillis;
     private final JWKSource<SecurityContext> keys;
+    private final java.util.function.LongSupplier clock;
 
     /** Verifies tokens for the given API audience(s) against the tenant's published keys. */
     public TokenVerifier(AuthFIConfig config, String... audiences) {
@@ -89,6 +90,7 @@ public class TokenVerifier {
             refuseAuthFiAudience(a);
         }
         this.keys = b.keys != null ? b.keys : remoteKeys(b.config);
+        this.clock = b.clock;
     }
 
     public static Builder builder(AuthFIConfig config) {
@@ -102,6 +104,7 @@ public class TokenVerifier {
         private String expectedTenantId;
         private Duration leeway = DEFAULT_LEEWAY;
         private JWKSource<SecurityContext> keys;
+        private java.util.function.LongSupplier clock = System::currentTimeMillis;
 
         private Builder(AuthFIConfig config) {
             this.config = config;
@@ -133,6 +136,12 @@ public class TokenVerifier {
         /** Verifies against the given keys instead of the tenant's JWKS endpoint. */
         Builder keys(JWKSource<SecurityContext> source) {
             this.keys = source;
+            return this;
+        }
+
+        /** Reads the time from {@code millis} instead of the system clock (the conformance runner fixes it). */
+        Builder clock(java.util.function.LongSupplier millis) {
+            this.clock = millis;
             return this;
         }
 
@@ -183,7 +192,8 @@ public class TokenVerifier {
         try {
             jwt = SignedJWT.parse(token);
         } catch (ParseException e) {
-            throw refuse("token_malformed");
+            // An unsecured token (alg none) is a bad signature, not a bad shape.
+            throw refuse(declaresNone(token) ? "token_signature_invalid" : "token_malformed");
         }
         JWSHeader header = jwt.getHeader();
 
@@ -228,9 +238,9 @@ public class TokenVerifier {
         // Only signing keys, and every key that carries the kid: a rotation can briefly publish two.
         for (JWK key : candidates == null ? List.<JWK>of() : candidates) {
             if (key.getKeyUse() != null && !KeyUse.SIGNATURE.equals(key.getKeyUse())) continue;
+            // A key that serves another algorithm is not a key for this token: the kid is unknown to it.
+            if (!serves(key, alg)) continue;
             sawKey = true;
-            // A key that declares an algorithm signs with that one only; the token's header never overrides it.
-            if (key.getAlgorithm() != null && !key.getAlgorithm().getName().equals(alg.getName())) continue;
             try {
                 boolean ok = alg.equals(JWSAlgorithm.EdDSA) && key instanceof OctetKeyPair okp
                     ? verifyEd25519(jwt, okp)
@@ -268,6 +278,25 @@ public class TokenVerifier {
         return sig.verify(jwt.getSignature().decode());
     }
 
+    /** Whether {@code key} is a key for {@code alg}: the one it declares, else the ones its type implies. */
+    private static boolean serves(JWK key, JWSAlgorithm alg) {
+        if (key.getAlgorithm() != null) return key.getAlgorithm().getName().equals(alg.getName());
+        if (key instanceof RSAKey) return alg.equals(JWSAlgorithm.RS256) || alg.equals(JWSAlgorithm.PS256);
+        if (key instanceof ECKey) return alg.equals(JWSAlgorithm.ES256);
+        return key instanceof OctetKeyPair && alg.equals(JWSAlgorithm.EdDSA);
+    }
+
+    private static boolean declaresNone(String token) {
+        try {
+            String header = new String(java.util.Base64.getUrlDecoder().decode(token.substring(0, token.indexOf('.'))),
+                java.nio.charset.StandardCharsets.UTF_8);
+            com.google.gson.JsonObject o = new com.google.gson.Gson().fromJson(header, com.google.gson.JsonObject.class);
+            return o != null && o.has("alg") && "none".equalsIgnoreCase(o.get("alg").getAsString());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private static JWSVerifier verifierFor(JWSAlgorithm alg, JWK key) throws JOSEException {
         if (alg.equals(JWSAlgorithm.ES256) && key instanceof ECKey ec) {
             return new ECDSAVerifier(ec.toPublicJWK());
@@ -286,8 +315,8 @@ public class TokenVerifier {
         if (exp == null) {
             throw refuse("token_claims_invalid");
         }
-        long now = System.currentTimeMillis();
-        if (exp.getTime() + leewayMillis < now) {
+        long now = clock.getAsLong();
+        if (exp.getTime() + leewayMillis <= now) {
             throw refuse("token_expired");
         }
         if (c.getNotBeforeTime() != null && c.getNotBeforeTime().getTime() - leewayMillis > now) {
