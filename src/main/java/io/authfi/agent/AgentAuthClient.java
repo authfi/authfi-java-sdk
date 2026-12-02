@@ -47,6 +47,36 @@ public class AgentAuthClient {
         return http.agentToken();
     }
 
+    /**
+     * The headers to send {@code method url} as this agent: {@code Authorization: DPoP <token>} with a proof
+     * made for this request, or {@code Authorization: Bearer <token>} when the platform left the token
+     * unbound. Call it again for every attempt; a proof is good once.
+     *
+     * <p>When the server answers {@code use_dpop_nonce}, pass the answer to {@link #learnNonce} and send
+     * once more with new headers.
+     */
+    public Map<String, String> authorizationHeaders(String method, String url) {
+        requireAgentMode();
+        return http.agentAuthorization(method, url);
+    }
+
+    /**
+     * Keeps the {@code DPoP-Nonce} a server sent and says whether it refused the request for want of one.
+     *
+     * <p>Only a challenge in the {@code WWW-Authenticate} header ({@code error="use_dpop_nonce"}) is
+     * recognised, because the response body is not passed in. A server that sends the challenge in the body
+     * alone (as a token endpoint does) is not detected: the nonce is still kept, but this returns false.
+     * The SDK's own token and agent calls read the body as well and need no help.
+     *
+     * @param wwwAuthenticate the {@code WWW-Authenticate} response header, or null
+     * @param nonce the {@code DPoP-Nonce} response header, or null
+     * @return true when the request should be sent again once, with new {@link #authorizationHeaders}
+     */
+    public boolean learnNonce(String url, int status, String wwwAuthenticate, String nonce) {
+        requireAgentMode();
+        return http.agentLearnNonce(url, status, wwwAuthenticate, nonce);
+    }
+
     /** Capabilities granted to this agent — populated as a side effect of {@link #token()}. */
     public Set<String> capabilities() {
         requireAgentMode();
