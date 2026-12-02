@@ -178,6 +178,26 @@ proof for each attempt, and a server nonce (`use_dpop_nonce`) is answered once. 
 process does not hold is refused with `dpop_binding_mismatch` and is not kept. A token the platform leaves
 unbound stays Bearer.
 
+### Workload-bound sign-in: an instance with no key of its own
+
+A new agent is bound to its workload and holds no long-lived key. On Kubernetes, project a service-account
+token (audience: the project's origin, `expirationSeconds: 600`) and run the instance with the approved
+configuration it was started from:
+
+```
+AUTHFI_TENANT=acme  AUTHFI_AGENT_ID=agt_...
+AUTHFI_CONFIG_VERSION=4  AUTHFI_CONFIG_DIGEST=sha256:<64 hex>      # the approved version and profile digest
+AUTHFI_SERVICE_ACCOUNT_TOKEN_FILE=...                              # optional; the default pod path is used
+AUTHFI_IMAGE_DIGEST=sha256:<64 hex>                                # optional
+```
+
+`AuthFI.agent().fromEnv().build()` then signs in by attestation: a challenge, an instance attestation naming
+the instance's in-memory key, and a token bound to that key (see DPoP above). An instance that names no
+version is refused before anything is sent. A new agent that a person is observing, while an observation
+window is open for it in the console, asks for that by name with `AUTHFI_CONFIG_OBSERVE=1` (or
+`.observe(true)`); it can call the gateway as the agent but cannot ask a person or act for one until a
+version is approved.
+
 ### User portal — managing the agents one has authorized
 
 In the user-facing web app:
