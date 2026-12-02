@@ -39,11 +39,34 @@ public final class DPoP {
     }
 
     /** The scheme, host and port of {@code url}, lower-cased: what a nonce is kept per. */
-    static String origin(String url) {
+    public static String origin(String url) {
         URI u = URI.create(url);
         String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
         return (u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT)) + "://" + host
             + (u.getPort() >= 0 ? ":" + u.getPort() : "");
+    }
+
+    /**
+     * The RFC 7638 thumbprint of an EC (P-256) or OKP public JWK.
+     *
+     * @return the thumbprint, or null for a key shape this SDK does not make
+     */
+    public static String jwkThumbprint(Map<String, ?> jwk) {
+        String kty = String.valueOf(jwk.get("kty"));
+        List<String> members = "EC".equals(kty) ? List.of("crv", "kty", "x", "y")
+            : "OKP".equals(kty) ? List.of("crv", "kty", "x") : null;
+        if (members == null) return null;
+        Map<String, String> canonical = new java.util.TreeMap<>();
+        for (String m : members) {
+            if (!(jwk.get(m) instanceof String v)) return null;
+            canonical.put(m, v);
+        }
+        try {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256")
+                .digest(new Gson().toJson(canonical).getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     static String sha256B64(String ascii) {

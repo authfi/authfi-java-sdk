@@ -119,6 +119,19 @@ public final class DPoPKey {
         return sign(header, claims);
     }
 
+    /**
+     * A compact JWS of {@code claims} with this key in its own algorithm, typed {@code typ}: the proofs an
+     * instance signs for the platform (the platform refuses a proof whose algorithm its key does not imply).
+     *
+     * @return the compact JWS
+     */
+    public String signJwt(Map<String, Object> claims, String typ) {
+        Map<String, Object> header = new LinkedHashMap<>();
+        header.put("typ", typ);
+        header.put("alg", alg);
+        return sign(header, claims);
+    }
+
     private String sign(Map<String, Object> header, Map<String, Object> claims) {
         String input = B64.encodeToString(GSON.toJson(header).getBytes(StandardCharsets.UTF_8))
             + "." + B64.encodeToString(GSON.toJson(claims).getBytes(StandardCharsets.UTF_8));

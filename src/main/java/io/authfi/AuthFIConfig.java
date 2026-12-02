@@ -19,8 +19,21 @@ public record AuthFIConfig(
     /** The {@code kid} registered alongside the public JWK. Required with {@link #agentPrivateKey()}. */
     String agentKeyId,
     String baseUrl,
-    AuthMode authMode
+    AuthMode authMode,
+    /**
+     * Set when the agent signs in as an instance of a workload-bound agent (attestation, no key of its own);
+     * null for a key-held or legacy agent.
+     */
+    io.authfi.agent.InstanceSettings instance
 ) {
+    /** The constructor without instance sign-in: a key-held or legacy agent, or no agent. */
+    public AuthFIConfig(String tenant, String apiKey, String clientId, String clientSecret,
+                        String agentId, String agentSecret, String agentPrivateKey, String agentKeyId,
+                        String baseUrl, AuthMode authMode) {
+        this(tenant, apiKey, clientId, clientSecret, agentId, agentSecret, agentPrivateKey, agentKeyId,
+            baseUrl, authMode, null);
+    }
+
     /**
      * The pre-key constructor, kept so existing callers still compile.
      *
@@ -29,7 +42,12 @@ public record AuthFIConfig(
      */
     public AuthFIConfig(String tenant, String apiKey, String clientId, String clientSecret,
                         String agentId, String agentSecret, String baseUrl, AuthMode authMode) {
-        this(tenant, apiKey, clientId, clientSecret, agentId, agentSecret, null, null, baseUrl, authMode);
+        this(tenant, apiKey, clientId, clientSecret, agentId, agentSecret, null, null, baseUrl, authMode, null);
+    }
+
+    /** True when the agent signs in as an instance of a workload-bound agent. */
+    public boolean isInstance() {
+        return instance != null;
     }
 
     /** True when this config can authenticate an agent by signing rather than by echoing a secret. */

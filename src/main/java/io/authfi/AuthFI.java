@@ -297,6 +297,8 @@ public class AuthFI {
         private String agentPrivateKey;
         private String agentKeyId;
         private String baseUrl = "https://api.authfi.io";
+        private io.authfi.agent.InstanceSettings instance;
+        private boolean observe;
 
         public AgentBuilder tenant(String tenant) { this.tenant = tenant; return this; }
         public AgentBuilder agentId(String agentId) { this.agentId = agentId; return this; }
@@ -309,17 +311,54 @@ public class AuthFI {
         /** The kid registered with the public JWK. Required with {@link #agentPrivateKey}. */
         public AgentBuilder agentKeyId(String kid) { this.agentKeyId = kid; return this; }
 
+        /**
+         * Signs the agent in as an instance of a workload-bound agent: it shows where it runs, names the
+         * approved configuration it runs, and holds no key of its own. It then uses no key or secret.
+         *
+         * @param settings the evidence, the configuration and the image digest
+         * @return this builder
+         */
+        public AgentBuilder instance(io.authfi.agent.InstanceSettings settings) {
+            this.instance = settings;
+            return this;
+        }
+
+        /**
+         * Asks, for {@link #fromEnv()}, to be admitted naming no approved version, while a person has an
+         * observation window open for the agent (the same as {@code AUTHFI_CONFIG_OBSERVE=1}). It is never
+         * the default.
+         *
+         * @param observe true to be observed
+         * @return this builder
+         */
+        public AgentBuilder observe(boolean observe) {
+            this.observe = observe;
+            return this;
+        }
+
         /** Populate tenant, agentId, agentSecret, and optional baseUrl from environment variables. */
         public AgentBuilder fromEnv() {
-            String t = System.getenv("AUTHFI_TENANT");
-            String id = System.getenv("AUTHFI_AGENT_ID");
-            String secret = System.getenv("AUTHFI_AGENT_SECRET");
-            String base = System.getenv("AUTHFI_BASE_URL");
+            return fromEnv(System.getenv());
+        }
+
+        /**
+         * {@link #fromEnv()} reading {@code env} instead of the process environment. When the environment
+         * shows an instance (a projected service-account token, with a configuration or no agent key), the
+         * agent signs in by attestation.
+         *
+         * @param env the environment
+         * @return this builder
+         */
+        public AgentBuilder fromEnv(java.util.Map<String, String> env) {
+            String t = env.get("AUTHFI_TENANT");
+            String id = env.get("AUTHFI_AGENT_ID");
+            String secret = env.get("AUTHFI_AGENT_SECRET");
+            String base = env.get("AUTHFI_BASE_URL");
             // The key may be supplied inline or by path. A path is the safer habit for a private
             // key — an env var holding one leaks into `ps`, crash dumps and child processes.
-            String key = System.getenv("AUTHFI_AGENT_PRIVATE_KEY");
-            String keyFile = System.getenv("AUTHFI_AGENT_PRIVATE_KEY_FILE");
-            String kid = System.getenv("AUTHFI_AGENT_KEY_ID");
+            String key = env.get("AUTHFI_AGENT_PRIVATE_KEY");
+            String keyFile = env.get("AUTHFI_AGENT_PRIVATE_KEY_FILE");
+            String kid = env.get("AUTHFI_AGENT_KEY_ID");
             if (t != null) this.tenant = t;
             if (id != null) this.agentId = id;
             if (secret != null) this.agentSecret = secret;
@@ -333,6 +372,8 @@ public class AuthFI {
                 }
             }
             if (kid != null) this.agentKeyId = kid;
+            io.authfi.agent.InstanceSettings shown = io.authfi.agent.InstanceSettings.fromEnv(env, observe);
+            if (shown != null) this.instance = shown;
             return this;
         }
 
@@ -342,6 +383,12 @@ public class AuthFI {
             }
             if (agentId == null || agentId.isBlank()) {
                 throw new IllegalArgumentException("agentId is required (or set AUTHFI_AGENT_ID)");
+            }
+            if (instance != null) {
+                // An instance has no key of its own; a key or secret set beside it would be a second way in.
+                return new AuthFI(new AuthFIConfig(
+                    tenant, null, null, null, agentId, null, null, null, baseUrl,
+                    AuthFIConfig.AuthMode.AGENT_CREDENTIALS, instance));
             }
             boolean hasKey = agentPrivateKey != null && !agentPrivateKey.isBlank()
                 && agentKeyId != null && !agentKeyId.isBlank();
