@@ -63,6 +63,11 @@ public class AgentAuthClient {
     /**
      * Keeps the {@code DPoP-Nonce} a server sent and says whether it refused the request for want of one.
      *
+     * <p>Only a challenge in the {@code WWW-Authenticate} header ({@code error="use_dpop_nonce"}) is
+     * recognised, because the response body is not passed in. A server that sends the challenge in the body
+     * alone (as a token endpoint does) is not detected: the nonce is still kept, but this returns false.
+     * The SDK's own token and agent calls read the body as well and need no help.
+     *
      * @param wwwAuthenticate the {@code WWW-Authenticate} response header, or null
      * @param nonce the {@code DPoP-Nonce} response header, or null
      * @return true when the request should be sent again once, with new {@link #authorizationHeaders}
