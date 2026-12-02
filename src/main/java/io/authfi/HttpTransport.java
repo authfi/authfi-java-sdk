@@ -3,6 +3,7 @@ package io.authfi;
 import com.google.gson.Gson;
 import io.authfi.agent.AgentDiscovery;
 import io.authfi.agent.ClientAssertion;
+import io.authfi.agent.InstanceSignIn;
 import io.authfi.dpop.DPoP;
 import io.authfi.dpop.DPoPKey;
 import io.authfi.dpop.NonceCache;
@@ -34,12 +35,15 @@ public class HttpTransport {
     /** The key the cached agent token is bound to; null while the token is a plain Bearer one. */
     private volatile DPoPKey agentKey;
     private final NonceCache nonces = new NonceCache();
+    /** The sign-in state of this instance; null unless the agent signs in by attestation. */
+    private final InstanceSignIn instance;
     private volatile Set<String> cachedAgentCapabilities = Collections.emptySet();
     /** The discovery document, read once. See AgentDiscovery for why this is not constructed. */
     private volatile AgentDiscovery discovery;
 
     public HttpTransport(AuthFIConfig config) {
         this.config = config;
+        this.instance = config.isInstance() ? new InstanceSignIn(config.agentId(), config.instance()) : null;
         this.client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
@@ -205,7 +209,7 @@ public class HttpTransport {
         if (config.agentId() == null) {
             throw new AuthFIException("agent_id is required for agent calls", 401);
         }
-        if (!config.hasAgentKey() && config.agentSecret() == null) {
+        if (!config.isInstance() && !config.hasAgentKey() && config.agentSecret() == null) {
             throw new AuthFIException(
                 "An agent needs a credential: either an Ed25519 private key + key id "
                     + "(private_key_jwt, what the platform advertises) or, for a legacy agent, a secret. "
@@ -214,27 +218,13 @@ public class HttpTransport {
 
         String url = agentTokenUrl();
         DPoPKey key = DPoP.keyFor(agentDiscovery().dpopSigningAlgValuesSupported());
+        if (instance != null && key == null) {
+            throw new AuthFIException("This project accepts no DPoP key this process can make, so an instance "
+                + "cannot sign in: its token is bound to its key.", 400, "dpop_unsupported");
+        }
 
         try {
-            HttpResponse<String> res = null;
-            // A DPoP nonce challenge is answered once, with a fresh assertion and a fresh proof.
-            for (int attempt = 0; attempt < 2; attempt++) {
-                var req = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .POST(HttpRequest.BodyPublishers.ofString(agentTokenBody(url)));
-                if (key != null) {
-                    req.header("DPoP", key.proof("POST", url, nowSeconds(), null, nonces.get(url)));
-                }
-                res = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
-                String nonce = res.headers().firstValue(DPoP.NONCE_HEADER).orElse(null);
-                nonces.remember(url, nonce);
-                if (attempt == 0 && key != null && DPoP.isNonceChallenge(res.statusCode(), nonce,
-                    res.headers().firstValue("WWW-Authenticate").orElse(null), res.body())) {
-                    continue;
-                }
-                break;
-            }
+            HttpResponse<String> res = instance != null ? mintAsInstance(url, key) : mintWithKey(url, key);
             if (res.statusCode() >= 400) {
                 throw new AuthFIException("Agent token request failed: " + config.scrub(res.body()), res.statusCode());
             }
@@ -260,6 +250,91 @@ public class HttpTransport {
         } catch (Exception e) {
             throw new AuthFIException("Agent token request failed", e);
         }
+    }
+
+    /** The token answer of a key-held agent, after a nonce challenge has been answered once. */
+    private HttpResponse<String> mintWithKey(String url, DPoPKey key) throws Exception {
+        HttpResponse<String> res = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var req = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(agentTokenBody(url)));
+            if (key != null) {
+                req.header("DPoP", key.proof("POST", url, nowSeconds(), null, nonces.get(url)));
+            }
+            res = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
+            String nonce = res.headers().firstValue(DPoP.NONCE_HEADER).orElse(null);
+            nonces.remember(url, nonce);
+            if (attempt == 0 && key != null && DPoP.isNonceChallenge(res.statusCode(), nonce,
+                res.headers().firstValue("WWW-Authenticate").orElse(null), res.body())) {
+                continue;
+            }
+            break;
+        }
+        return res;
+    }
+
+    /** The issuer an instance names: the discovery document's, else the tenant's. */
+    private String instanceIssuer() {
+        AgentDiscovery d = agentDiscovery();
+        return d.issuer() != null ? d.issuer() : config.issuer();
+    }
+
+    /**
+     * The token answer of an instance: the held attestation (a new one when it has under a minute left), a
+     * proof of its key, and a DPoP proof, fresh for each attempt. A nonce challenge is answered once.
+     */
+    private HttpResponse<String> mintAsInstance(String url, DPoPKey key) throws Exception {
+        String issuer = instanceIssuer();
+        attest(key, issuer);
+        HttpResponse<String> res = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String form = "grant_type=client_credentials"
+                + "&client_id=" + URLEncoder.encode(config.agentId(), StandardCharsets.UTF_8);
+            var req = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("DPoP", key.proof("POST", url, nowSeconds(), null, nonces.get(url)))
+                .POST(HttpRequest.BodyPublishers.ofString(form));
+            instance.present(key, issuer, nowSeconds()).forEach(req::header);
+            res = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
+            String nonce = res.headers().firstValue(DPoP.NONCE_HEADER).orElse(null);
+            nonces.remember(url, nonce);
+            if (attempt == 0 && DPoP.isNonceChallenge(res.statusCode(), nonce,
+                res.headers().firstValue("WWW-Authenticate").orElse(null), res.body())) {
+                continue;
+            }
+            break;
+        }
+        if (res.statusCode() >= 400) {
+            throw InstanceSignIn.observeOnly(new AuthFIException(
+                "Agent token request failed: " + config.scrub(res.body()), res.statusCode(),
+                InstanceSignIn.codeOf(res.body())), res.body());
+        }
+        return res;
+    }
+
+    /** Challenge, then attest, unless the held attestation still has a minute. The attest is never sent twice. */
+    private synchronized void attest(DPoPKey key, String issuer) throws Exception {
+        if (instance.reusable(key, nowSeconds(), 60) != null) return;
+        String origin = DPoP.origin(issuer);
+        var challenge = client.send(HttpRequest.newBuilder()
+            .uri(URI.create(origin + InstanceSignIn.CHALLENGE_PATH))
+            .header("Content-Type", "application/json").header("Accept", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+        String nonce = instance.parseChallenge(challenge.statusCode(), config.scrub(challenge.body()));
+        String body = instance.attestBody(key, issuer, nonce, nowSeconds());
+        var res = client.send(HttpRequest.newBuilder()
+            .uri(URI.create(origin + InstanceSignIn.ATTEST_PATH))
+            .header("Content-Type", "application/json").header("Accept", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        instance.parseAttestation(res.statusCode(), config.scrub(res.body()), key, nowSeconds());
+    }
+
+    /** The id the platform gave this instance, or null before it signed in or when the agent is not an instance. */
+    public String instanceId() {
+        return instance == null ? null : instance.instanceId();
     }
 
     /** The form body of one token attempt, with an assertion made for this attempt (each is single-use). */
@@ -329,7 +404,9 @@ public class HttpTransport {
                     continue;
                 }
                 if (res.statusCode() >= 400) {
-                    throw new AuthFIException("API error (" + label + "): " + config.scrub(res.body()), res.statusCode());
+                    AuthFIException refused = new AuthFIException(
+                        "API error (" + label + "): " + config.scrub(res.body()), res.statusCode());
+                    throw instance == null ? refused : InstanceSignIn.observeOnly(refused, res.body());
                 }
                 return res.body();
             }
@@ -390,6 +467,11 @@ public class HttpTransport {
         body.put("agent_id", config.agentId());
         body.put("requesting_action", action);
         body.put("context", context != null ? context : Map.of());
+        if (instance != null) {
+            // An instance holds no agent key to sign an assertion with: it presents its bound access token.
+            return sendAsAgent("POST", url, "application/json",
+                HttpRequest.BodyPublishers.ofString(gson.toJson(body)), "POST " + url);
+        }
         if (config.hasAgentKey()) {
             body.put("client_assertion_type", ClientAssertion.TYPE);
             // The audience is the issuer: the edge rewrites the path, so the URL dialled is not the URL
