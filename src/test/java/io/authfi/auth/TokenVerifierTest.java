@@ -228,7 +228,8 @@ class TokenVerifierTest {
 
     @Test
     void refusesAuthFiOwnAudiences() {
-        for (String own : new String[]{iss(), iss() + "/mcp", "https://api.authfi.io", "https://api.authfi.io/x",
+        for (String own : new String[]{iss(), iss() + "/gateway/mcp", iss() + "/gateway/llm",
+            "https://api.authfi.io", "https://api.authfi.io/x",
             "authfi-console", "authfi-workspace"}) {
             assertThrows(IllegalArgumentException.class, () -> new TokenVerifier(testConfig(), own), own);
         }
