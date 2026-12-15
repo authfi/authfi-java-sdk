@@ -88,7 +88,7 @@ class PqVectorsTest {
     }
 
     private static void refused(String name, boolean pq, String code, int status) throws Exception {
-        AuthFIException e = assertThrows(AuthFIException.class, () -> verifier(pq).verify(token(name)), name);
+        AuthFIException e = assertThrows(AuthFIException.class, () -> verifier(pq, "ES256", "ML-DSA-44", "ML-DSA-44-Ed25519").verify(token(name)), name);
         assertEquals(code, e.getCode(), name);
         assertEquals(status, e.getStatus(), name);
     }
@@ -111,6 +111,59 @@ class PqVectorsTest {
         refused("alg_none", true, "token_malformed", 401);
         refused("alg_mldsa65_not_allowed", true, "token_signature_invalid", 401);
         refused("alg_lowercase", true, "token_signature_invalid", 401);
+    }
+
+    @Test
+    void theAppPinsTheAlgorithmAndTheTokenNeverChoosesIt() throws Exception {
+        JsonObject doc = load("pinning.json");
+        JWKSet classical = JWKSet.parse(text("jwks-classical.json"));
+        List<com.nimbusds.jose.jwk.JWK> keys = new java.util.ArrayList<>(classical.getKeys());
+        for (JsonElement k : doc.getAsJsonArray("extra_classical_keys")) {
+            keys.add(com.nimbusds.jose.jwk.JWK.parse(k.toString()));
+        }
+        int n = 0;
+        for (JsonElement el : doc.getAsJsonArray("cases")) {
+            JsonObject c = el.getAsJsonObject();
+            int[] pqFetches = {0};
+            PqKeySource pq = kid -> {
+                pqFetches[0]++;
+                return RemotePqKeySource.parse(text("jwks-pq.json")).stream().filter(k -> k.kid().equals(kid)).toList();
+            };
+            TokenVerifier.Builder b = TokenVerifier.builder(TokenVerifierTest.testConfig())
+                .audience("vectors-api").issuer("https://vectors.authfi.test")
+                .keys(new ImmutableJWKSet<>(new JWKSet(keys))).pqKeys(pq);
+            if (!c.get("pin").isJsonNull()) {
+                b.algorithms(c.getAsJsonArray("pin").asList().stream().map(JsonElement::getAsString).toArray(String[]::new));
+            }
+            TokenVerifier v = b.build();
+            String name = c.get("name").getAsString();
+            if (c.get("valid").getAsBoolean()) {
+                assertEquals("user-1", v.verify(c.get("token").getAsString()).sub(), name);
+            } else {
+                AuthFIException e = assertThrows(AuthFIException.class, () -> v.verify(c.get("token").getAsString()), name);
+                assertEquals(401, e.getStatus(), name);
+                assertEquals("token_signature_invalid", e.getCode(), name);
+                if (name.contains("default_pin") || name.contains("composite_pin") || name.contains("mldsa44_pin")) {
+                    assertEquals(0, pqFetches[0], name + ": refused before any key is fetched");
+                }
+            }
+            n++;
+        }
+        assertEquals(13, n);
+        for (JsonElement el : doc.getAsJsonArray("invalid_pins")) {
+            String[] pin = el.getAsJsonObject().getAsJsonArray("pin").asList().stream().map(JsonElement::getAsString).toArray(String[]::new);
+            assertThrows(IllegalArgumentException.class, () -> TokenVerifier.builder(TokenVerifierTest.testConfig()).algorithms(pin),
+                el.getAsJsonObject().get("name").getAsString());
+        }
+    }
+
+    @Test
+    void byDefaultOnlyTheClassicalAlgorithmsAreAccepted() throws Exception {
+        assertEquals(java.util.Set.of("EdDSA", "ES256", "PS256", "RS256"), TokenVerifier.DEFAULT_ALGORITHMS);
+        TokenVerifier v = verifier(true);
+        assertEquals("user-1", v.verify(token("es256_valid")).sub());
+        assertEquals("token_signature_invalid", assertThrows(AuthFIException.class, () -> v.verify(token("composite_valid"))).getCode());
+        assertEquals("token_signature_invalid", assertThrows(AuthFIException.class, () -> v.verify(token("mldsa44_valid"))).getCode());
     }
 
     @Test

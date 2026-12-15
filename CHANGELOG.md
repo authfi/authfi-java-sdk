@@ -11,7 +11,7 @@ before 1.0 a minor version may break, but only with an entry here.
   Ed25519 (`ML-DSA-44-Ed25519`). Their keys come from the tenant's separate PQ JWKS
   (`/.well-known/jwks-pq.json`), never from the classical one. The composite verifies only when both signatures
   verify, never falls back to a classical key, and a PQ JWKS that cannot be fetched refuses the token.
-  `TokenVerifier.Builder.algorithms(...)` restricts the accepted algorithms. New dependency:
+  The app pins the algorithm: by default only the classical four are accepted, and `TokenVerifier.Builder.algorithms(...)` pins the verifier to exactly the names given. New dependency:
   `org.bouncycastle:bcprov-jdk18on` 1.87.
 
 ## 0.4.0

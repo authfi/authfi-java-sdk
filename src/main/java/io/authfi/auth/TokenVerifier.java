@@ -46,8 +46,9 @@ import java.util.TreeSet;
  * <ul>
  *   <li>it is a compact JWS of three parts, at most 16 KiB, signed with EdDSA, ES256, PS256, RS256,
  *       ML-DSA-44 or ML-DSA-44-Ed25519 by the key its {@code kid} names, and that key suits the
- *       algorithm. The two ML-DSA algorithms are checked only against the issuer's separate PQ JWKS,
- *       and the composite accepts only when both of its signatures verify;</li>
+ *       algorithm. By default only the classical four are accepted; the app names the ML-DSA ones
+ *       ({@link Builder#algorithms}). They are checked only against the issuer's separate PQ JWKS, and
+ *       the composite accepts only when both of its signatures verify;</li>
  *   <li>its {@code typ} is {@code at+jwt} (RFC 9068), which refuses an ID token, a transaction
  *       token or a security event token offered as a bearer;</li>
  *   <li>{@code iss} equals the configured issuer, {@code aud} contains a configured audience,
@@ -61,7 +62,10 @@ import java.util.TreeSet;
  */
 public class TokenVerifier {
 
-    /** Every algorithm this SDK can verify; a verifier accepts a subset, see {@link Builder#algorithms}. */
+    /** The classical algorithms a verifier accepts until its app names others, see {@link Builder#algorithms}. */
+    public static final Set<String> DEFAULT_ALGORITHMS = Set.of("EdDSA", "ES256", "PS256", "RS256");
+
+    /** Every algorithm this SDK can verify; a verifier accepts a subset. */
     public static final Set<String> SUPPORTED_ALGORITHMS =
         Set.of("EdDSA", "ES256", "PS256", "RS256", PqSignature.ML_DSA_44, PqSignature.COMPOSITE);
     private static final int MAX_TOKEN_CHARS = 16 * 1024;
@@ -114,7 +118,7 @@ public class TokenVerifier {
         private Duration leeway = DEFAULT_LEEWAY;
         private JWKSource<SecurityContext> keys;
         private PqKeySource pqKeys;
-        private Set<String> algorithms = SUPPORTED_ALGORITHMS;
+        private Set<String> algorithms = DEFAULT_ALGORITHMS;
         private String issuer;
 
         private Builder(AuthFIConfig config) {
@@ -145,8 +149,10 @@ public class TokenVerifier {
         }
 
         /**
-         * Restricts the algorithms this verifier accepts. Default: all of {@link #SUPPORTED_ALGORITHMS}. Name
-         * only what your issuer's apps sign with; a token with any other {@code alg} is refused.
+         * Pins the algorithms this verifier accepts to exactly the ones named: the token never chooses. Default
+         * (not called): the classical {@link #DEFAULT_ALGORITHMS}, so a post-quantum token is refused until the
+         * app names {@code ML-DSA-44} or {@code ML-DSA-44-Ed25519}, and classical passes only if also named. A
+         * token whose {@code alg} is not named is refused before any key is fetched.
          *
          * @throws IllegalArgumentException when a name is not in {@link #SUPPORTED_ALGORITHMS} or none is given
          */
