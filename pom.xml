@@ -59,6 +59,14 @@
             <version>10.0.1</version>
         </dependency>
 
+        <!-- ML-DSA-44 (FIPS 204) for the post-quantum token algorithms. Lightweight API only, no provider is
+             registered. Pinned exactly: no range, so a build never picks up different crypto by itself. -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>1.87</version>
+        </dependency>
+
         <!-- Test -->
         <!-- Nimbus needs Tink to generate and sign Ed25519 keys in tests; verification does not use it. -->
         <dependency>

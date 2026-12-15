@@ -37,14 +37,17 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Verifies AuthFI access tokens against the issuer's JWKS.
  *
  * <p>Strict by construction. A token is accepted only when all of these hold:
  * <ul>
- *   <li>it is a compact JWS of three parts, at most 16 KiB, signed with EdDSA, ES256, PS256 or
- *       RS256 by the key its {@code kid} names, and that key suits the algorithm;</li>
+ *   <li>it is a compact JWS of three parts, at most 16 KiB, signed with EdDSA, ES256, PS256, RS256,
+ *       ML-DSA-44 or ML-DSA-44-Ed25519 by the key its {@code kid} names, and that key suits the
+ *       algorithm. The two ML-DSA algorithms are checked only against the issuer's separate PQ JWKS,
+ *       and the composite accepts only when both of its signatures verify;</li>
  *   <li>its {@code typ} is {@code at+jwt} (RFC 9068), which refuses an ID token, a transaction
  *       token or a security event token offered as a bearer;</li>
  *   <li>{@code iss} equals the configured issuer, {@code aud} contains a configured audience,
@@ -58,7 +61,9 @@ import java.util.Set;
  */
 public class TokenVerifier {
 
-    private static final Set<String> ALGORITHMS = Set.of("EdDSA", "ES256", "PS256", "RS256");
+    /** Every algorithm this SDK can verify; a verifier accepts a subset, see {@link Builder#algorithms}. */
+    public static final Set<String> SUPPORTED_ALGORITHMS =
+        Set.of("EdDSA", "ES256", "PS256", "RS256", PqSignature.ML_DSA_44, PqSignature.COMPOSITE);
     private static final int MAX_TOKEN_CHARS = 16 * 1024;
     private static final Duration DEFAULT_LEEWAY = Duration.ofSeconds(60);
     private static final Duration MAX_LEEWAY = Duration.ofSeconds(300);
@@ -69,6 +74,9 @@ public class TokenVerifier {
     private final String expectedTenantId;
     private final long leewayMillis;
     private final JWKSource<SecurityContext> keys;
+    private final PqKeySource pqKeys;
+    private final Set<String> algorithms;
+    private final String issuer;
 
     /** Verifies tokens for the given API audience(s) against the tenant's published keys. */
     public TokenVerifier(AuthFIConfig config, String... audiences) {
@@ -89,6 +97,9 @@ public class TokenVerifier {
             refuseAuthFiAudience(a);
         }
         this.keys = b.keys != null ? b.keys : remoteKeys(b.config);
+        this.pqKeys = b.pqKeys != null ? b.pqKeys : remotePqKeys(b.config);
+        this.algorithms = Set.copyOf(b.algorithms);
+        this.issuer = b.issuer != null ? b.issuer : b.config.issuer();
     }
 
     public static Builder builder(AuthFIConfig config) {
@@ -102,6 +113,9 @@ public class TokenVerifier {
         private String expectedTenantId;
         private Duration leeway = DEFAULT_LEEWAY;
         private JWKSource<SecurityContext> keys;
+        private PqKeySource pqKeys;
+        private Set<String> algorithms = SUPPORTED_ALGORITHMS;
+        private String issuer;
 
         private Builder(AuthFIConfig config) {
             this.config = config;
@@ -127,6 +141,33 @@ public class TokenVerifier {
                 throw new IllegalArgumentException("leeway must be between 0 and 5 minutes");
             }
             this.leeway = value;
+            return this;
+        }
+
+        /**
+         * Restricts the algorithms this verifier accepts. Default: all of {@link #SUPPORTED_ALGORITHMS}. Name
+         * only what your issuer's apps sign with; a token with any other {@code alg} is refused.
+         *
+         * @throws IllegalArgumentException when a name is not in {@link #SUPPORTED_ALGORITHMS} or none is given
+         */
+        public Builder algorithms(String... names) {
+            Set<String> chosen = new TreeSet<>(List.of(names));
+            if (chosen.isEmpty() || !SUPPORTED_ALGORITHMS.containsAll(chosen)) {
+                throw new IllegalArgumentException("algorithms must be a non-empty subset of " + new TreeSet<>(SUPPORTED_ALGORITHMS));
+            }
+            this.algorithms = Set.copyOf(chosen);
+            return this;
+        }
+
+        /** Verifies against the given PQ keys instead of the tenant's PQ JWKS endpoint. */
+        Builder pqKeys(PqKeySource source) {
+            this.pqKeys = source;
+            return this;
+        }
+
+        /** Expects this issuer instead of the one the configuration derives; for tests against shared vectors. */
+        Builder issuer(String value) {
+            this.issuer = value;
             return this;
         }
 
@@ -167,6 +208,14 @@ public class TokenVerifier {
         }
     }
 
+    private static PqKeySource remotePqKeys(AuthFIConfig config) {
+        try {
+            return new RemotePqKeySource(URI.create(config.pqJwksUrl()).toURL());
+        } catch (MalformedURLException | IllegalArgumentException e) {
+            throw new AuthFIException("Invalid PQ JWKS URL: " + config.pqJwksUrl(), e);
+        }
+    }
+
     private static AuthFIException refuse(String code) {
         return new AuthFIException("Token verification failed: " + code, 401, code);
     }
@@ -191,7 +240,7 @@ public class TokenVerifier {
         if (typ == null || !(typ.equalsIgnoreCase("at+jwt") || typ.equalsIgnoreCase("application/at+jwt"))) {
             throw refuse("token_not_access_token");
         }
-        if (!ALGORITHMS.contains(header.getAlgorithm().getName())) {
+        if (!algorithms.contains(header.getAlgorithm().getName())) {
             throw refuse("token_signature_invalid");
         }
         if (header.getCriticalParams() != null && !header.getCriticalParams().isEmpty()) {
@@ -201,7 +250,11 @@ public class TokenVerifier {
             throw refuse("token_key_unknown");
         }
 
-        verifySignature(jwt, header);
+        if (PqSignature.isPq(header.getAlgorithm().getName())) {
+            verifyPqSignature(jwt, header);
+        } else {
+            verifySignature(jwt, header);
+        }
 
         JWTClaimsSet claims;
         try {
@@ -243,6 +296,34 @@ public class TokenVerifier {
         throw refuse(sawKey ? "token_signature_invalid" : "token_key_unknown");
     }
 
+    /**
+     * Checks a ML-DSA-44 or composite signature against the PQ JWKS only. The key must carry the same
+     * {@code alg} as the header, so a pure token never verifies under a composite key or the reverse, and a
+     * kid that exists only in the classical JWKS is an unknown key: there is no fallback to a classical
+     * algorithm. A PQ JWKS that cannot be fetched is a refusal (503), never a pass.
+     */
+    private void verifyPqSignature(SignedJWT jwt, JWSHeader header) {
+        String alg = header.getAlgorithm().getName();
+        List<PqKey> candidates;
+        try {
+            candidates = pqKeys.keysFor(header.getKeyID());
+        } catch (Exception e) {
+            throw new AuthFIException("The post-quantum signing keys could not be fetched", 503, "token_key_unknown");
+        }
+        if (candidates.isEmpty()) {
+            throw refuse("token_key_unknown");
+        }
+        byte[] input = jwt.getSigningInput();
+        byte[] signature = jwt.getSignature().decode();
+        boolean sawKey = false;
+        for (PqKey key : candidates) {
+            if (!key.alg().equals(alg)) continue;
+            sawKey = true;
+            if (PqSignature.verify(alg, key.pub(), input, signature)) return;
+        }
+        throw refuse(sawKey ? "token_signature_invalid" : "token_key_unknown");
+    }
+
     /** SPKI prefix of an Ed25519 public key; the 32-byte key follows. */
     private static final byte[] ED25519_SPKI = {
         0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
@@ -279,7 +360,7 @@ public class TokenVerifier {
     }
 
     private void checkClaims(JWTClaimsSet c) {
-        if (!config.issuer().equals(c.getIssuer())) {
+        if (!issuer.equals(c.getIssuer())) {
             throw refuse("token_issuer_not_accepted");
         }
         Date exp = c.getExpirationTime();

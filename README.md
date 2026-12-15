@@ -188,11 +188,32 @@ TokenVerifier verifier = authfi.verifier("api_orders");   // your API's audience
 AuthFIClaims claims = verifier.verifyHeader(request.getHeader("Authorization"));
 ```
 
-The verifier accepts only access tokens (`typ` `at+jwt`) signed with EdDSA, ES256, PS256 or RS256 by a key
-the issuer publishes, whose `iss` is your tenant, whose `aud` names your API, and which has not expired. A
+The verifier accepts only access tokens (`typ` `at+jwt`) signed with EdDSA, ES256, PS256, RS256, ML-DSA-44 or
+ML-DSA-44+Ed25519 by a key the issuer publishes, whose `iss` is your tenant, whose `aud` names your API, and which has not expired. A
 user's token, an agent's token and a token an agent holds for a person all verify the same way. An ID token,
 a token for another API, or a token with no audience is refused with a `token_*` code
 (`AuthFIException.getCode()`). The audience is required: a verifier without one cannot be built.
+
+### Algorithms
+
+| `alg` | Signature | Key source |
+|---|---|---|
+| `ES256`, `PS256`, `RS256`, `EdDSA` | classical | the tenant's JWKS (`/.well-known/jwks.json`) |
+| `ML-DSA-44` | pure ML-DSA-44 (FIPS 204) | the tenant's PQ JWKS (`/.well-known/jwks-pq.json`), `kty` `AKP` |
+| `ML-DSA-44-Ed25519` | composite: ML-DSA-44 and Ed25519 over the same message, 2,484 bytes | the PQ JWKS, `kty` `AKP` |
+
+The two ML-DSA algorithms are checked only against the PQ JWKS, by `kid`, and the key must carry the same `alg`
+as the token. The composite is accepted only when both signatures verify; a token naming the composite is never
+checked as a classical token. If the PQ JWKS cannot be fetched, the token is refused (`503`,
+`token_key_unknown`). The ML-DSA code is Bouncy Castle (`bcprov-jdk18on` 1.87, pure Java). A token is also about
+3.9 KB when composite, so size your header limits for that.
+
+Restrict a verifier to the algorithms your apps sign with:
+
+```java
+TokenVerifier verifier = TokenVerifier.builder(config).audience("api_orders")
+    .algorithms("ES256", "ML-DSA-44-Ed25519").build();
+```
 
 Configuration objects print identifiers only; keys, secrets and tokens never appear in `toString`, logs or
 exception messages.
@@ -211,7 +232,7 @@ Your `@PreAuthorize` annotations don't change.
 
 | Module                   | What it wraps                                                   | Auth                     |
 |--------------------------|-----------------------------------------------------------------|--------------------------|
-| `authfi.verifier(aud...)`| Access-token verification: EdDSA, ES256, PS256, RS256; iss, aud, exp, typ | n/a (verification only)  |
+| `authfi.verifier(aud...)`| Access-token verification: EdDSA, ES256, PS256, RS256, ML-DSA-44, ML-DSA-44+Ed25519; iss, aud, exp, typ | n/a (verification only)  |
 | `authfi.users()`         | User CRUD, role/group assignment, block/unblock                 | API key / service        |
 | `authfi.orgs()`          | Org CRUD, members, SSO config, branding                          | API key / service        |
 | `authfi.permissions()`   | Permission catalog sync, role-permission binding                 | API key / service        |
