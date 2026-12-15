@@ -56,6 +56,10 @@ final class RemotePqKeySource implements PqKeySource {
     @Override
     public synchronized List<PqKey> keysFor(String kid) throws IOException {
         long now = clock.getAsLong();
+        if (fetchedAt != Long.MIN_VALUE && now - fetchedAt > STALE_LIMIT.toMillis()) {
+            keys = List.of();
+            fetchedAt = Long.MIN_VALUE;
+        }
         boolean have = fetchedAt != Long.MIN_VALUE;
         boolean fresh = have && now - fetchedAt < TTL.toMillis();
         boolean known = have && keys.stream().anyMatch(k -> k.kid().equals(kid));
@@ -75,7 +79,7 @@ final class RemotePqKeySource implements PqKeySource {
             keys = parse(fetcher.fetch());
             fetchedAt = now;
         } catch (IOException | RuntimeException e) {
-            if (!have || now - fetchedAt > STALE_LIMIT.toMillis()) {
+            if (!have) {
                 throw e instanceof IOException io ? io : new IOException("PQ JWKS unreadable", e);
             }
         }

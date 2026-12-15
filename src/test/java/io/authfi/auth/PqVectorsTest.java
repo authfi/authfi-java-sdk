@@ -315,6 +315,13 @@ class PqVectorsTest {
         assertEquals(1, src.keysFor("pq-44").size(), "a stale copy serves a brief outage");
         now[0] += RemotePqKeySource.STALE_LIMIT.toMillis() + RemotePqKeySource.TTL.toMillis();
         assertThrows(IOException.class, () -> src.keysFor("pq-44"), "past the stale limit it fails closed");
+        now[0] += 1000;
+        assertThrows(IOException.class, () -> src.keysFor("pq-44"), "and it stays closed inside the probe interval");
+        now[0] += RemotePqKeySource.REFETCH_INTERVAL.toMillis();
+        assertThrows(IOException.class, () -> src.keysFor("pq-44"), "and while the issuer is still down");
+        down[0] = false;
+        now[0] += RemotePqKeySource.REFETCH_INTERVAL.toMillis();
+        assertEquals(1, src.keysFor("pq-44").size(), "and recovers once the issuer answers");
 
         RemotePqKeySource cold = new RemotePqKeySource(() -> {
             throw new IOException("down");
