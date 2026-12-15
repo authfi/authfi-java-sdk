@@ -3,6 +3,17 @@
 All notable changes to this library (`io.authfi:authfi-sdk`). It follows [Semantic Versioning](https://semver.org):
 before 1.0 a minor version may break, but only with an entry here.
 
+## Unreleased
+
+### Added
+
+- The verifier accepts access tokens signed with pure ML-DSA-44 (`ML-DSA-44`) and with the composite ML-DSA-44 plus
+  Ed25519 (`ML-DSA-44-Ed25519`). Their keys come from the tenant's separate PQ JWKS
+  (`/.well-known/jwks-pq.json`), never from the classical one. The composite verifies only when both signatures
+  verify, never falls back to a classical key, and a PQ JWKS that cannot be fetched refuses the token.
+  The app pins the algorithm: by default only the classical four are accepted, and `TokenVerifier.Builder.algorithms(...)` pins the verifier to exactly the names given. New dependency:
+  `org.bouncycastle:bcprov-jdk18on` 1.87.
+
 ## 0.4.0
 
 ### Changed

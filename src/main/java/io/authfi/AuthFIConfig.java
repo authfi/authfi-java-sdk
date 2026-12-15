@@ -77,6 +77,11 @@ public record AuthFIConfig(
         return "https://" + tenant + ".authfi.io/.well-known/jwks.json";
     }
 
+    /** PQ JWKS URL for this tenant: the ML-DSA keys are published here and never in {@link #jwksUrl()}. */
+    public String pqJwksUrl() {
+        return "https://" + tenant + ".authfi.io/.well-known/jwks-pq.json";
+    }
+
     /** Issuer URL (the subdomain base used for OIDC discovery). */
     public String issuer() {
         return "https://" + tenant + ".authfi.io";
