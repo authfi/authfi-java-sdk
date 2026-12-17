@@ -218,6 +218,21 @@ TokenVerifier verifier = TokenVerifier.builder(config).audience("api_orders")
     .algorithms("ES256", "ML-DSA-44-Ed25519").build();   // migration window: classical and composite
 ```
 
+#### ML-DSA-87 agent tokens (opt-in)
+
+agent-identity can sign an agent access token with the project's ML-DSA-87 key. The verifier accepts it only after
+you opt in; with the option off (the default) `ML-DSA-87` is on no allow-list and its keys are not read from the PQ JWKS.
+
+```java
+TokenVerifier verifier = TokenVerifier.builder(config).audience("api_orders")
+    .acceptMlDsa87AgentTokens(true).build();   // adds ML-DSA-87 to whatever algorithms you accept
+```
+
+The key comes from the PQ JWKS (`kty` `AKP`, `alg` `ML-DSA-87`, public key 2,592 bytes) and must carry the same `alg`
+as the token header; there is no fallback to another key or algorithm. The signature is pure ML-DSA-87 over the JWS
+signing input with the empty context, exactly 4,627 bytes (6,170 base64url characters). An ML-DSA-87 key never
+verifies an ML-DSA-44 or composite token, nor the reverse. The 16 KiB token limit and the 64 KiB key-set limit still apply.
+
 Configuration objects print identifiers only; keys, secrets and tokens never appear in `toString`, logs or
 exception messages.
 

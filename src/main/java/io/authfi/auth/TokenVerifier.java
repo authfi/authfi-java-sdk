@@ -47,7 +47,8 @@ import java.util.TreeSet;
  *   <li>it is a compact JWS of three parts, at most 16 KiB, signed with EdDSA, ES256, PS256, RS256,
  *       ML-DSA-44 or ML-DSA-44-Ed25519 by the key its {@code kid} names, and that key suits the
  *       algorithm. By default only the classical four are accepted; the app names the ML-DSA ones
- *       ({@link Builder#algorithms}). They are checked only against the issuer's separate PQ JWKS, and
+ *       ({@link Builder#algorithms}). ML-DSA-87 is accepted only after
+ *       {@link Builder#acceptMlDsa87AgentTokens}. They are checked only against the issuer's separate PQ JWKS, and
  *       the composite accepts only when both of its signatures verify;</li>
  *   <li>its {@code typ} is {@code at+jwt} (RFC 9068), which refuses an ID token, a transaction
  *       token or a security event token offered as a bearer;</li>
@@ -101,8 +102,12 @@ public class TokenVerifier {
             refuseAuthFiAudience(a);
         }
         this.keys = b.keys != null ? b.keys : remoteKeys(b.config);
-        this.pqKeys = b.pqKeys != null ? b.pqKeys : remotePqKeys(b.config);
-        this.algorithms = Set.copyOf(b.algorithms);
+        this.pqKeys = b.pqKeys != null ? b.pqKeys : remotePqKeys(b.pqJwksUrl != null ? b.pqJwksUrl : b.config.pqJwksUrl(), b.acceptMlDsa87);
+        Set<String> allowed = new TreeSet<>(b.algorithms);
+        if (b.acceptMlDsa87) {
+            allowed.add(PqSignature.ML_DSA_87);
+        }
+        this.algorithms = Set.copyOf(allowed);
         this.issuer = b.issuer != null ? b.issuer : b.config.issuer();
     }
 
@@ -119,6 +124,8 @@ public class TokenVerifier {
         private JWKSource<SecurityContext> keys;
         private PqKeySource pqKeys;
         private Set<String> algorithms = DEFAULT_ALGORITHMS;
+        private boolean acceptMlDsa87;
+        private String pqJwksUrl;
         private String issuer;
 
         private Builder(AuthFIConfig config) {
@@ -165,9 +172,26 @@ public class TokenVerifier {
             return this;
         }
 
+        /**
+         * Opts in to ML-DSA-87 agent access tokens (FIPS 204, signature 4,627 bytes). Default false: ML-DSA-87
+         * is on no allow-list and its keys are not read from the PQ JWKS, so behaviour is unchanged. When true,
+         * {@code ML-DSA-87} is added to the accepted algorithms (whatever {@link #algorithms} names) and a token
+         * with that {@code alg} is verified only by a PQ JWKS key whose own {@code alg} is {@code ML-DSA-87}.
+         */
+        public Builder acceptMlDsa87AgentTokens(boolean accept) {
+            this.acceptMlDsa87 = accept;
+            return this;
+        }
+
         /** Verifies against the given PQ keys instead of the tenant's PQ JWKS endpoint. */
         Builder pqKeys(PqKeySource source) {
             this.pqKeys = source;
+            return this;
+        }
+
+        /** Fetches the PQ JWKS from this URL instead of the tenant's; for tests against a local server. */
+        Builder pqJwksUrl(String value) {
+            this.pqJwksUrl = value;
             return this;
         }
 
@@ -214,11 +238,11 @@ public class TokenVerifier {
         }
     }
 
-    private static PqKeySource remotePqKeys(AuthFIConfig config) {
+    private static PqKeySource remotePqKeys(String url, boolean acceptMlDsa87) {
         try {
-            return new RemotePqKeySource(URI.create(config.pqJwksUrl()).toURL());
+            return new RemotePqKeySource(URI.create(url).toURL(), acceptMlDsa87);
         } catch (MalformedURLException | IllegalArgumentException e) {
-            throw new AuthFIException("Invalid PQ JWKS URL: " + config.pqJwksUrl(), e);
+            throw new AuthFIException("Invalid PQ JWKS URL: " + url, e);
         }
     }
 
@@ -303,7 +327,7 @@ public class TokenVerifier {
     }
 
     /**
-     * Checks a ML-DSA-44 or composite signature against the PQ JWKS only. The key must carry the same
+     * Checks a ML-DSA-44, ML-DSA-87 (opt-in) or composite signature against the PQ JWKS only. The key must carry the same
      * {@code alg} as the header, so a pure token never verifies under a composite key or the reverse, and a
      * kid that exists only in the classical JWKS is an unknown key: there is no fallback to a classical
      * algorithm. A PQ JWKS that cannot be fetched is a refusal (503), never a pass.

@@ -14,6 +14,10 @@ before 1.0 a minor version may break, but only with an entry here.
   The app pins the algorithm: by default only the classical four are accepted, and `TokenVerifier.Builder.algorithms(...)` pins the verifier to exactly the names given. New dependency:
   `org.bouncycastle:bcprov-jdk18on` 1.87.
 
+- `TokenVerifier.Builder.acceptMlDsa87AgentTokens(true)` (default off) lets the verifier accept agent access tokens
+  signed with ML-DSA-87. Off, behaviour is unchanged: the algorithm is on no allow-list and its keys are not read from
+  the PQ JWKS. On, the key must come from the PQ JWKS with `alg` `ML-DSA-87` and the token header must match it.
+
 ## 0.4.0
 
 ### Changed

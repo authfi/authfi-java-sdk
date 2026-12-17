@@ -14,8 +14,8 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 
 /**
- * Verifies the post-quantum JWS algorithms AuthFI issues: pure ML-DSA-44 (FIPS 204, empty context) and the
- * composite ML-DSA-44 plus Ed25519.
+ * Verifies the post-quantum JWS algorithms AuthFI issues: pure ML-DSA-44 and ML-DSA-87 (FIPS 204, empty
+ * context) and the composite ML-DSA-44 plus Ed25519.
  *
  * <p>The composite checks both halves over the same message representative and accepts only when both
  * pass; a signature of any other length is refused. Every failure is {@code false}, never an exception.
@@ -24,9 +24,12 @@ final class PqSignature {
 
     static final String ML_DSA_44 = "ML-DSA-44";
     static final String COMPOSITE = "ML-DSA-44-Ed25519";
+    static final String ML_DSA_87 = "ML-DSA-87";
 
     static final int ML_DSA_PUBLIC_KEY = 1312;
     static final int ML_DSA_SIGNATURE = 2420;
+    static final int ML_DSA_87_PUBLIC_KEY = 2592;
+    static final int ML_DSA_87_SIGNATURE = 4627;
     static final int ED25519_PUBLIC_KEY = 32;
     static final int ED25519_SIGNATURE = 64;
 
@@ -40,7 +43,7 @@ final class PqSignature {
 
     /** True when {@code alg} is a post-quantum algorithm this SDK verifies. */
     static boolean isPq(String alg) {
-        return ML_DSA_44.equals(alg) || COMPOSITE.equals(alg);
+        return ML_DSA_44.equals(alg) || COMPOSITE.equals(alg) || ML_DSA_87.equals(alg);
     }
 
     /** The public key length a key of this algorithm must have, or -1 for an unknown algorithm. */
@@ -48,6 +51,7 @@ final class PqSignature {
         return switch (alg) {
             case ML_DSA_44 -> ML_DSA_PUBLIC_KEY;
             case COMPOSITE -> ML_DSA_PUBLIC_KEY + ED25519_PUBLIC_KEY;
+            case ML_DSA_87 -> ML_DSA_87_PUBLIC_KEY;
             default -> -1;
         };
     }
@@ -55,7 +59,7 @@ final class PqSignature {
     /**
      * Verifies {@code signature} over {@code message} with {@code pub}.
      *
-     * @param alg one of {@link #ML_DSA_44} and {@link #COMPOSITE}
+     * @param alg one of {@link #ML_DSA_44}, {@link #COMPOSITE} and {@link #ML_DSA_87}
      * @param pub the raw public key, exactly {@link #publicKeySize(String)} bytes
      * @param message the JWS signing input
      * @param signature the decoded JWS signature
@@ -81,6 +85,10 @@ final class PqSignature {
             }
             if (ML_DSA_44.equals(alg)) {
                 return signature.length == ML_DSA_SIGNATURE && mlDsa(pub, message, context, signature);
+            }
+            if (ML_DSA_87.equals(alg)) {
+                return signature.length == ML_DSA_87_SIGNATURE
+                    && mlDsa(MLDSAParameters.ml_dsa_87, pub, message, context, signature);
             }
             if (signature.length != ML_DSA_SIGNATURE + ED25519_SIGNATURE) {
                 return false;
@@ -112,7 +120,11 @@ final class PqSignature {
     }
 
     static boolean mlDsa(byte[] pub, byte[] message, byte[] context, byte[] signature) {
-        MLDSAPublicKeyParameters key = new MLDSAPublicKeyParameters(MLDSAParameters.ml_dsa_44, pub);
+        return mlDsa(MLDSAParameters.ml_dsa_44, pub, message, context, signature);
+    }
+
+    private static boolean mlDsa(MLDSAParameters params, byte[] pub, byte[] message, byte[] context, byte[] signature) {
+        MLDSAPublicKeyParameters key = new MLDSAPublicKeyParameters(params, pub);
         MLDSASigner signer = new MLDSASigner();
         signer.init(false, new ParametersWithContext(key, context));
         signer.update(message, 0, message.length);
