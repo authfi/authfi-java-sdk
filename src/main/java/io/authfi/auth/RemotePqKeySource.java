@@ -18,7 +18,7 @@ import java.util.function.LongSupplier;
 /**
  * Fetches and caches the issuer's PQ JWKS ({@code /.well-known/jwks-pq.json}).
  *
- * <p>Only {@code AKP} keys of an algorithm this SDK verifies, with a public key of exactly the right length
+ * <p>Only {@code AKP} keys of an algorithm this SDK verifies (ML-DSA-87 only when the app opted in), with a public key of exactly the right length
  * and no private member, are kept; anything else is dropped. A kid that is not cached triggers one refetch
  * per {@link #REFETCH_INTERVAL}. A failed fetch serves the cached set for up to {@link #STALE_LIMIT} and
  * after that fails closed.
@@ -37,20 +37,30 @@ final class RemotePqKeySource implements PqKeySource {
 
     private final Fetcher fetcher;
     private final LongSupplier clock;
+    private final boolean acceptMlDsa87;
     private List<PqKey> keys = List.of();
     private long fetchedAt = Long.MIN_VALUE;
     private long attemptedAt = Long.MIN_VALUE;
 
     RemotePqKeySource(URL url) {
+        this(url, false);
+    }
+
+    RemotePqKeySource(URL url, boolean acceptMlDsa87) {
         this(() -> {
             Resource r = new DefaultResourceRetriever(3000, 3000, 64 * 1024).retrieveResource(url);
             return r.getContent();
-        }, System::currentTimeMillis);
+        }, System::currentTimeMillis, acceptMlDsa87);
     }
 
     RemotePqKeySource(Fetcher fetcher, LongSupplier clockMillis) {
+        this(fetcher, clockMillis, false);
+    }
+
+    RemotePqKeySource(Fetcher fetcher, LongSupplier clockMillis, boolean acceptMlDsa87) {
         this.fetcher = fetcher;
         this.clock = clockMillis;
+        this.acceptMlDsa87 = acceptMlDsa87;
     }
 
     @Override
@@ -76,7 +86,7 @@ final class RemotePqKeySource implements PqKeySource {
     private void refresh(long now, boolean have) throws IOException {
         attemptedAt = now;
         try {
-            keys = parse(fetcher.fetch());
+            keys = parse(fetcher.fetch(), acceptMlDsa87);
             fetchedAt = now;
         } catch (IOException | RuntimeException e) {
             if (!have) {
@@ -85,8 +95,16 @@ final class RemotePqKeySource implements PqKeySource {
         }
     }
 
-    /** Parses a JWKS document into the keys this SDK can use. */
+    /** Parses a JWKS document into the keys this SDK can use by default (no ML-DSA-87). */
     static List<PqKey> parse(String json) throws IOException {
+        return parse(json, false);
+    }
+
+    /**
+     * Parses a JWKS document into the keys this SDK can use; an ML-DSA-87 key is kept only when
+     * {@code acceptMlDsa87} is true.
+     */
+    static List<PqKey> parse(String json, boolean acceptMlDsa87) throws IOException {
         JsonObject root;
         try {
             root = JsonParser.parseString(json).getAsJsonObject();
@@ -98,13 +116,13 @@ final class RemotePqKeySource implements PqKeySource {
         }
         List<PqKey> out = new ArrayList<>();
         for (JsonElement el : root.getAsJsonArray("keys")) {
-            PqKey key = parseKey(el);
+            PqKey key = parseKey(el, acceptMlDsa87);
             if (key != null) out.add(key);
         }
         return List.copyOf(out);
     }
 
-    private static PqKey parseKey(JsonElement el) {
+    private static PqKey parseKey(JsonElement el, boolean acceptMlDsa87) {
         if (!el.isJsonObject()) return null;
         JsonObject k = el.getAsJsonObject();
         for (String m : PRIVATE_MEMBERS) {
@@ -115,6 +133,9 @@ final class RemotePqKeySource implements PqKeySource {
         String kid = str(k, "kid");
         String use = str(k, "use");
         String pub = str(k, "pub");
+        if (PqSignature.ML_DSA_87.equals(alg) && !acceptMlDsa87) {
+            return null;
+        }
         if (!"AKP".equals(kty) || alg == null || !PqSignature.isPq(alg) || kid == null || kid.isBlank()
             || pub == null || (use != null && !"sig".equals(use))) {
             return null;
