@@ -11,10 +11,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /** HTTP client for AuthFI API calls. */
 public class HttpTransport {
@@ -23,8 +26,8 @@ public class HttpTransport {
     private final HttpClient client;
     private final Gson gson = new Gson();
 
-    private volatile String cachedToken;
-    private volatile long tokenExpiry;
+    /** Service tokens by the exact request that obtained each, so one is never served for a different request. */
+    private final Map<String, ServiceToken> serviceTokens = new ConcurrentHashMap<>();
 
     private volatile String cachedAgentToken;
     private volatile long agentTokenExpiry;
@@ -116,12 +119,17 @@ public class HttpTransport {
 
     // === OAuth2 — customer service identity (/{tenant}/v1/oauth/token) ===
 
+    /**
+     * The service's access token for exactly these scopes, fetched once and reused until it is near expiry. No scopes
+     * means every scope the client is registered for, which is cached apart from any narrower request.
+     */
     public String clientCredentialsToken(String... scopes) {
-        if (cachedToken != null && System.currentTimeMillis() / 1000 < tokenExpiry - 60) {
-            return cachedToken;
-        }
-
-        String scope = String.join(" ", scopes);
+        String scope = Arrays.stream(scopes)
+            .flatMap(value -> Arrays.stream(value.split("\\s+")))
+            .filter(value -> !value.isBlank())
+            .sorted()
+            .distinct()
+            .collect(Collectors.joining(" "));
         String body = "grant_type=client_credentials"
             + "&client_id=" + URLEncoder.encode(config.clientId(), StandardCharsets.UTF_8)
             + "&client_secret=" + URLEncoder.encode(config.clientSecret(), StandardCharsets.UTF_8);
@@ -129,8 +137,25 @@ public class HttpTransport {
             body += "&scope=" + URLEncoder.encode(scope, StandardCharsets.UTF_8);
         }
 
+        // The form is the whole request: anything added to it later separates the cache with it.
+        ServiceToken cached = serviceTokens.computeIfAbsent(body, key -> new ServiceToken());
+        synchronized (cached) {
+            if (cached.value == null || System.currentTimeMillis() / 1000 >= cached.expiry - 60) {
+                fetchServiceToken(body, cached);
+            }
+            return cached.value;
+        }
+    }
+
+    private static final class ServiceToken {
+        private String value;
+        private long expiry;
+    }
+
+    private void fetchServiceToken(String body, ServiceToken into) {
         var req = HttpRequest.newBuilder()
             .uri(URI.create(config.tokenEndpoint()))
+            .timeout(Duration.ofSeconds(30))
             .header("Content-Type", "application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
@@ -142,10 +167,9 @@ public class HttpTransport {
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> tokenMap = gson.fromJson(res.body(), Map.class);
-            cachedToken = (String) tokenMap.get("access_token");
+            into.value = (String) tokenMap.get("access_token");
             Number expiresIn = (Number) tokenMap.getOrDefault("expires_in", 3600);
-            tokenExpiry = System.currentTimeMillis() / 1000 + expiresIn.longValue();
-            return cachedToken;
+            into.expiry = System.currentTimeMillis() / 1000 + expiresIn.longValue();
         } catch (AuthFIException e) {
             throw e;
         } catch (Exception e) {
