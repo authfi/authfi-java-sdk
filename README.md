@@ -7,23 +7,35 @@ Official Java SDK for [AuthFI](https://authfi.io) — the identity control plane
 <dependency>
     <groupId>io.authfi</groupId>
     <artifactId>authfi-sdk</artifactId>
-    <version>0.3.1</version>
+    <version>0.4.1</version>
 </dependency>
 ```
 
+Upgrading from 0.3? Read [UPGRADING.md](UPGRADING.md).
+
 ## TL;DR — Spring Boot users
 
-AuthFI is an OIDC provider. Use Spring's existing OAuth2 Resource Server starter and point it at your tenant. Everything you already know — `@PreAuthorize`, `@AuthenticationPrincipal Jwt` — works verbatim.
+Use Spring's OAuth2 Resource Server starter, add this SDK, and name your tenant and your API's audience. `@PreAuthorize` and `@AuthenticationPrincipal Jwt` work as usual.
 
 ```yaml
 # application.yml
-spring:
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: https://acme.authfi.io
+authfi:
+  tenant: acme
+  audience: ${AUTHFI_AUDIENCE}   # one value, or a list
 ```
+
+The SDK provides the `JwtDecoder`. It accepts only access tokens (`typ` `at+jwt`) whose `aud` names your API, with the same checks as [Verifying tokens in your API](#verifying-tokens-in-your-api). An application that sets only `spring.security.oauth2.resourceserver.jwt.issuer-uri` to its AuthFI tenant gets the same decoder. Startup fails if `authfi.audience` is not set.
+
+### Which audience to set
+
+An API's audience is the `client_id` of an AuthFI application.
+
+| The client asks for a token | `aud` in the access token | Set `authfi.audience` to |
+|---|---|---|
+| without naming a resource | its own `client_id` | that client's `client_id` |
+| with `resource=<your API's client_id>` | your API's `client_id` | your API's `client_id` |
+
+A sign-in client may name a resource listed in its allowed audiences. A machine client (`client_credentials`) may name one it has been granted access to.
 
 ```java
 @RestController
@@ -40,7 +52,7 @@ class UsersController {
 }
 ```
 
-Add the AuthFI bean only if you want to call the management API (users, orgs, agents, audit logs):
+Add a credential only if you also want to call the management API (users, orgs, agents, audit logs):
 
 ```yaml
 authfi:
@@ -57,7 +69,7 @@ authfi.agents().register(userJwt, "Triage bot", "...", AgentType.DELEGATED);
 
 The starter:
 
-- Auto-registers an `AuthFIJwtAuthenticationConverter` so `permissions[]` claim values land as bare authorities (`hasAuthority('read:users')` not `'SCOPE_read:users'`) and `roles[]` get a `ROLE_` prefix (`hasRole('admin')`).
+- Maps the token's claims so `permissions[]` claim values land as bare authorities (`hasAuthority('read:users')` not `'SCOPE_read:users'`) and `roles[]` get a `ROLE_` prefix (`hasRole('admin')`).
 - Auto-scans every `@PreAuthorize` annotation at boot, extracts permission literals, and syncs the catalog to the AuthFI console — devs never call `permissions().register(...)` manually. Disable with `authfi.permission-sync.enabled=false`.
 
 ## Three usage modes
@@ -240,8 +252,8 @@ exception messages.
 
 | If you currently use | Change |
 |---|---|
-| Okta + Spring | `issuer-uri: https://acme.okta.com` → `https://acme.authfi.io` |
-| Auth0 + Spring | `issuer-uri: https://acme.auth0.com/` → `https://acme.authfi.io` |
+| Okta + Spring | `issuer-uri: https://acme.okta.com` → `https://acme.authfi.io`, and set `authfi.audience` |
+| Auth0 + Spring | `issuer-uri: https://acme.auth0.com/` → `https://acme.authfi.io`, and set `authfi.audience` |
 | Cognito + Spring | same |
 
 Your `@PreAuthorize` annotations don't change.
@@ -280,8 +292,6 @@ String scopedToken = authfi.onBehalfOf(userAccessToken).token("read:patients");
 ```bash
 mvn test
 ```
-
-46 unit tests — all passing.
 
 ## License
 
