@@ -184,57 +184,18 @@ authfi.myAgents().activity(userJwt, agentId);
 ## Verifying tokens in your API
 
 ```java
-TokenVerifier verifier = authfi.verifier("api_orders");   // your API's audience
-AuthFIClaims claims = verifier.verifyHeader(request.getHeader("Authorization"));
+AuthFIClaims claims = authfi.auth().verifyHeader(request.getHeader("Authorization"));
+
+// Accept only tokens issued for your API.
+if (!(claims.raw().get("aud") instanceof List<?> audience && audience.contains("api_orders"))) {
+    throw new AuthFIException("Token is for another API", 401);
+}
+authfi.auth().requirePermissions(claims, "read:orders");
 ```
 
-The verifier accepts only access tokens (`typ` `at+jwt`) signed with EdDSA, ES256, PS256 or RS256, and with
-ML-DSA-44 or ML-DSA-44+Ed25519 once you name them, by a key the issuer publishes, whose `iss` is your tenant, whose `aud` names your API, and which has not expired. A
-user's token, an agent's token and a token an agent holds for a person all verify the same way. An ID token,
-a token for another API, or a token with no audience is refused with a `token_*` code
-(`AuthFIException.getCode()`). The audience is required: a verifier without one cannot be built.
-
-### Algorithms
-
-| `alg` | Signature | Key source |
-|---|---|---|
-| `ES256`, `PS256`, `RS256`, `EdDSA` | classical | the tenant's JWKS (`/.well-known/jwks.json`) |
-| `ML-DSA-44` | pure ML-DSA-44 (FIPS 204) | the tenant's PQ JWKS (`/.well-known/jwks-pq.json`), `kty` `AKP` |
-| `ML-DSA-44-Ed25519` | composite: ML-DSA-44 and Ed25519 over the same message, 2,484 bytes | the PQ JWKS, `kty` `AKP` |
-
-The two ML-DSA algorithms are checked only against the PQ JWKS, by `kid`, and the key must carry the same `alg`
-as the token. The composite is accepted only when both signatures verify; a token naming the composite is never
-checked as a classical token. If the PQ JWKS cannot be fetched, the token is refused (`503`,
-`token_key_unknown`). The ML-DSA code is Bouncy Castle (`bcprov-jdk18on` 1.87, pure Java). A token is also about
-3.9 KB when composite, so size your header limits for that.
-
-The app pins the algorithm; the token never chooses it. By default a verifier accepts the classical four only, so
-an ML-DSA token is refused until you name an ML-DSA algorithm. Naming any pins the verifier to exactly the names given
-(classical passes only if also named, for a migration window), and a token whose `alg` is not named is refused before
-any key is fetched. An empty or unknown name is a configuration error (`IllegalArgumentException`).
-
-```java
-TokenVerifier verifier = TokenVerifier.builder(config).audience("api_orders")
-    .algorithms("ES256", "ML-DSA-44-Ed25519").build();   // migration window: classical and composite
-```
-
-#### ML-DSA-87 agent tokens (opt-in)
-
-agent-identity can sign an agent access token with the project's ML-DSA-87 key. The verifier accepts it only after
-you opt in; with the option off (the default) `ML-DSA-87` is on no allow-list and its keys are not read from the PQ JWKS.
-
-```java
-TokenVerifier verifier = TokenVerifier.builder(config).audience("api_orders")
-    .acceptMlDsa87AgentTokens(true).build();   // adds ML-DSA-87 to whatever algorithms you accept
-```
-
-The key comes from the PQ JWKS (`kty` `AKP`, `alg` `ML-DSA-87`, public key 2,592 bytes) and must carry the same `alg`
-as the token header; there is no fallback to another key or algorithm. The signature is pure ML-DSA-87 over the JWS
-signing input with the empty context, exactly 4,627 bytes (6,170 base64url characters). An ML-DSA-87 key never
-verifies an ML-DSA-44 or composite token, nor the reverse. The 16 KiB token limit and the 64 KiB key-set limit still apply.
-
-Configuration objects print identifiers only; keys, secrets and tokens never appear in `toString`, logs or
-exception messages.
+`verifyHeader` takes the `Authorization` header, checks an RS256 signature against your tenant's JWKS
+(`/.well-known/jwks.json`), and checks `iss` and `exp`. The audience check above is your application's: keep it
+wherever you verify a token.
 
 ## Migration from incumbents — one URL change
 
@@ -250,7 +211,7 @@ Your `@PreAuthorize` annotations don't change.
 
 | Module                   | What it wraps                                                   | Auth                     |
 |--------------------------|-----------------------------------------------------------------|--------------------------|
-| `authfi.verifier(aud...)`| Access-token verification: EdDSA, ES256, PS256, RS256, ML-DSA-44, ML-DSA-44+Ed25519; iss, aud, exp, typ | n/a (verification only)  |
+| `authfi.auth()`          | Token verification: JWKS, RS256, `iss`, `exp`                    | n/a (verification only)  |
 | `authfi.users()`         | User CRUD, role/group assignment, block/unblock                 | API key / service        |
 | `authfi.orgs()`          | Org CRUD, members, SSO config, branding                          | API key / service        |
 | `authfi.permissions()`   | Permission catalog sync, role-permission binding                 | API key / service        |
@@ -259,7 +220,7 @@ Your `@PreAuthorize` annotations don't change.
 | `authfi.mfa()`           | TOTP enroll/verify/list/unenroll                                  | end-user JWT             |
 | `authfi.auditLogs()`     | Audit log search (limit/offset/since)                            | API key / service        |
 | `authfi.tokenIntrospection()` | RFC 7662 introspect + RFC 7009 revoke                       | none (public)            |
-| `authfi.discovery()`     | `.well-known/{openid-configuration, jwks, smart-configuration, agent-configuration}` | none |
+| `authfi.discovery()`     | `.well-known/{openid-configuration, jwks, smart-configuration}`  | none                     |
 | `authfi.connect()`       | Cloud credentials — GCP, AWS, Azure, OCI                         | API key / service        |
 | `authfi.agents()`        | Owner-driven agent registration (Phase 1)                         | end-user JWT             |
 | `authfi.myAgents()`      | End-user portal for managing one's agents (Phase 4)               | end-user JWT             |
