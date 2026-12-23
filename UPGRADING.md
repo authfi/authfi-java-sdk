@@ -37,8 +37,11 @@ authfi:
   audience: <audience of your API>
 ```
 
-The application does not start without `authfi.audience`. A `JwtDecoder` bean of your own still takes precedence; if
-you declare one only to check the audience, remove it.
+An application that names its AuthFI tenant in `authfi.tenant`, `issuer-uri` or `jwk-set-uri` does not start without
+`authfi.audience`. An unset variable, such as `${AUTHFI_AUDIENCE}` with no value, counts as not set.
+
+A `JwtDecoder` bean of your own takes precedence, and then the checks are yours: it must check that `aud` names your
+API and that the header `typ` is `at+jwt`. If you declared one only to check the audience, remove it.
 
 ## 4. What your callers send
 

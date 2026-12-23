@@ -27,10 +27,12 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.net.URI;
 import java.text.ParseException;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,8 +40,8 @@ import java.util.regex.Pattern;
 /**
  * Spring resource-server setup for AuthFI: a {@code JwtDecoder} backed by {@link TokenVerifier}, so only access tokens
  * ({@code typ} at+jwt) whose {@code aud} names {@code authfi.audience} are accepted, and the authority mapping for
- * {@code permissions} and {@code roles}. Active in a web application whose {@code authfi.tenant} or {@code issuer-uri}
- * names an AuthFI tenant; startup fails when {@code authfi.audience} is not set.
+ * {@code permissions} and {@code roles}. Active in a web application whose {@code authfi.tenant}, {@code issuer-uri} or
+ * {@code jwk-set-uri} names an AuthFI tenant; startup fails when {@code authfi.audience} is not set.
  */
 @AutoConfiguration(beforeName = {
     "org.springframework.boot.autoconfigure.security.oauth2.resource.servlet.OAuth2ResourceServerAutoConfiguration",
@@ -66,7 +68,8 @@ public class AuthFIResourceServerAutoConfiguration {
     static TokenVerifier configuredVerifier(Environment env) {
         List<String> audiences = Binder.get(env).bind("authfi.audience", Bindable.listOf(String.class))
             .orElse(List.of()).stream().filter(a -> !a.isBlank()).toList();
-        if (audiences.isEmpty()) {
+        // "${NAME}" left in a value is a variable nobody set, never an audience.
+        if (audiences.isEmpty() || audiences.stream().anyMatch(a -> a.contains("${"))) {
             throw new IllegalStateException(
                 "Set authfi.audience (environment variable AUTHFI_AUDIENCE) to the audience of this API: the "
                     + "client_id of the AuthFI application its access tokens are issued for.");
@@ -82,8 +85,40 @@ public class AuthFIResourceServerAutoConfiguration {
             }
             tenant = m.group(1);
         }
+        String keys = authfiTenant(env.getProperty(JWT + "jwk-set-uri"));
+        if (keys != null) {
+            if (tenant == null && !keys.isEmpty()) tenant = keys;
+            if (tenant == null || (!keys.isEmpty() && !keys.equals(tenant))) {
+                throw new IllegalStateException(
+                    JWT + "jwk-set-uri does not name the keys of authfi.tenant. Set authfi.tenant to your tenant and "
+                        + "remove jwk-set-uri.");
+            }
+        }
         return AuthFI.client().tenant(tenant).apiKey("unused-for-verification").build()
             .verifier(audiences.toArray(String[]::new));
+    }
+
+    /**
+     * The tenant an AuthFI URL names ({@code <tenant>.authfi.io} or {@code api.authfi.io/<tenant>}), empty for an
+     * AuthFI URL that names none, and null for any other value.
+     */
+    static String authfiTenant(String url) {
+        if (url == null) return null;
+        URI uri;
+        try {
+            uri = URI.create(url.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (uri.getHost() == null) return null;
+        String host = uri.getHost().toLowerCase(Locale.ROOT).replaceAll("\\.$", "");
+        if (!host.equals("authfi.io") && !host.endsWith(".authfi.io")) return null;
+        String label = host.equals("authfi.io") ? "" : host.substring(0, host.length() - ".authfi.io".length());
+        if (label.equals("api")) {
+            String[] path = uri.getPath().split("/");
+            return path.length > 2 && !path[1].startsWith(".") ? path[1] : "";
+        }
+        return label.matches("[a-z0-9-]+") ? label : "";
     }
 
     /** Maps {@code permissions} to authorities and {@code roles} to {@code ROLE_} authorities. */
@@ -145,7 +180,7 @@ public class AuthFIResourceServerAutoConfiguration {
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             Environment env = context.getEnvironment();
             String issuer = env.getProperty(JWT + "issuer-uri");
-            if (issuer != null && AUTHFI_ISSUER.matcher(issuer).matches()) return true;
+            if (authfiTenant(issuer) != null || authfiTenant(env.getProperty(JWT + "jwk-set-uri")) != null) return true;
             if (env.getProperty("authfi.tenant") == null) return false;
             if (Binder.get(env).bind("authfi.audience", Bindable.listOf(String.class)).isBound()) return true;
             // A tenant used for the management API only, beside another provider's tokens, is left alone.

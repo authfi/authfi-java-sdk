@@ -11,7 +11,7 @@ The first release on Maven Central since 0.3.1. Upgrading from 0.3.x: see [UPGRA
 
 - **Spring resource server: `authfi.audience` is required.** The SDK provides the `JwtDecoder`: only access tokens
   whose `aud` names your API are accepted, and `permissions` and `roles` become authorities. **Breaking** for an
-  application that set only `issuer-uri`: startup fails until the audience is set.
+  application that set only `issuer-uri` or `jwk-set-uri`: startup fails until the audience is set.
 - The Spring Boot auto-configuration binds the `authfi.*` properties, so an application that sets them starts.
 - `authfi.tenant` no longer needs a credential when the application only verifies tokens.
 - `AuthFI.token(scopes...)` keeps one token per set of scopes and returns the one for the scopes asked for.

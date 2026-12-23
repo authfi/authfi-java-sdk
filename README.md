@@ -24,7 +24,7 @@ authfi:
   audience: ${AUTHFI_AUDIENCE}   # one value, or a list
 ```
 
-The SDK provides the `JwtDecoder`. It accepts only access tokens (`typ` `at+jwt`) whose `aud` names your API, with the same checks as [Verifying tokens in your API](#verifying-tokens-in-your-api). An application that sets only `spring.security.oauth2.resourceserver.jwt.issuer-uri` to its AuthFI tenant gets the same decoder. Startup fails if `authfi.audience` is not set.
+The SDK provides the `JwtDecoder`. It accepts only access tokens (`typ` `at+jwt`) whose `aud` names your API, with the same checks as [Verifying tokens in your API](#verifying-tokens-in-your-api). An application that sets `spring.security.oauth2.resourceserver.jwt.issuer-uri` or `jwk-set-uri` to its AuthFI tenant gets the same decoder. Startup fails if `authfi.audience` is not set, or names a variable that has no value. A `JwtDecoder` bean of your own takes precedence and must check `aud` and `typ` `at+jwt` itself.
 
 ### Which audience to set
 
