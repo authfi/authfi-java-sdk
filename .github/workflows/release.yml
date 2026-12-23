@@ -1,8 +1,12 @@
 # Publishes the library to Maven Central when a version tag (vX.Y.Z) is pushed. Maven Central has no OpenID
-# Connect login, so the publish uses a Central Portal user token and a GPG signing key. They are secrets of the
-# `maven-central` environment only (CENTRAL_USERNAME, CENTRAL_TOKEN, GPG_PRIVATE_KEY, GPG_PASSPHRASE), never
-# repository secrets, so only the publish job after a reviewer's approval can read them. The build and the tests
-# run first without any of them.
+# Connect login, so the publish uses a Central Portal user token and a GPG signing key.
+#
+# Before a release the repository settings must hold both of these; they are the access control:
+#   - CENTRAL_USERNAME, CENTRAL_TOKEN, GPG_PRIVATE_KEY and GPG_PASSPHRASE are secrets of the `maven-central`
+#     environment only, and that environment has a required reviewer;
+#   - a tag rule limits who may create `v*` tags.
+# The reviewer check in the publish job only catches a mistake in those settings. It is not access control: a tag
+# runs the workflow file of the commit it points to.
 name: Release to Maven Central
 
 on:
@@ -63,10 +67,20 @@ jobs:
       name: maven-central
       url: https://central.sonatype.com/artifact/io.authfi/authfi-sdk
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
     steps:
+      # An environment that is deleted and then named by a job is created again with no protection.
+      - name: The maven-central environment has a required reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rules="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/maven-central")"
+          grep -Eq '"type": *"required_reviewers"' <<<"$rules" \
+            || { echo "::error::the maven-central environment has no required reviewer: nothing is published"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
