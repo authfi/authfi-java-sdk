@@ -1,16 +1,20 @@
 package io.authfi.spring;
 
 import io.authfi.AuthFI;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.convert.converter.Converter;
-import org.springframework.security.authentication.AbstractAuthenticationToken;
-import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+
+import java.util.stream.Stream;
 
 /**
  * Spring Boot auto-configuration for AuthFI.
@@ -23,9 +27,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
  *   <li>Agent process — {@code authfi.tenant} + {@code authfi.agent.id} / {@code authfi.agent.secret}</li>
  * </ul>
  *
- * <p>If {@code spring-security-oauth2-resource-server} is on the classpath, an
- * {@link AuthFIJwtAuthenticationConverter} bean is auto-registered so
- * {@code @PreAuthorize("hasAuthority('read:users')")} works against AuthFI tokens.
+ * <p>Token verification for a Spring resource server is {@link AuthFIResourceServerAutoConfiguration}.
  *
  * <p>If {@code authfi.permission-sync.enabled=true} (default), {@link PreAuthorizeScanner}
  * walks every controller's {@code @PreAuthorize} annotations on boot and syncs the
@@ -39,6 +41,7 @@ public class AuthFIAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    @Conditional(Credentials.class)
     public AuthFI authfi(AuthFIProperties props) {
         // Agent mode wins if explicit agent creds are present.
         if (props.getAgent() != null
@@ -69,22 +72,6 @@ public class AuthFIAutoConfiguration {
     }
 
     /**
-     * Inner configuration — activated only when Spring Security's JWT resource server is on classpath.
-     * Adds the AuthFI claim-shape converter so {@code @PreAuthorize("hasAuthority('foo')")}
-     * resolves against {@code permissions[]} / {@code roles[]} claims.
-     */
-    @Configuration
-    @ConditionalOnClass(Jwt.class)
-    public static class AuthFISecurityConfiguration {
-
-        @Bean
-        @ConditionalOnMissingBean
-        public Converter<Jwt, AbstractAuthenticationToken> authfiJwtAuthenticationConverter() {
-            return new AuthFIJwtAuthenticationConverter();
-        }
-    }
-
-    /**
      * Inner configuration — silent permission-catalog sync by scanning {@code @PreAuthorize}.
      * Skip by setting {@code authfi.permission-sync.enabled=false}.
      */
@@ -99,8 +86,18 @@ public class AuthFIAutoConfiguration {
         @Bean
         @ConditionalOnClass(name = "org.springframework.security.access.prepost.PreAuthorize")
         @ConditionalOnMissingBean
-        public PreAuthorizeScanner preAuthorizeScanner(AuthFI authfi, ApplicationContext context) {
-            return new PreAuthorizeScanner(authfi, context);
+        public PreAuthorizeScanner preAuthorizeScanner(ObjectProvider<AuthFI> authfi, ApplicationContext context) {
+            AuthFI client = authfi.getIfAvailable();
+            return client == null ? null : new PreAuthorizeScanner(client, context);
+        }
+    }
+
+    /** A management client is built only when a credential is configured; an API that verifies tokens needs none. */
+    static class Credentials implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return Stream.of("api-key", "client-id", "client-secret", "agent.id", "agent.secret")
+                .anyMatch(name -> context.getEnvironment().getProperty("authfi." + name) != null);
         }
     }
 }

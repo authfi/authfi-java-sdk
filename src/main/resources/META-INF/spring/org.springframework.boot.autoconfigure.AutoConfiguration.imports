@@ -1,1 +1,2 @@
 io.authfi.spring.AuthFIAutoConfiguration
+io.authfi.spring.AuthFIResourceServerAutoConfiguration
