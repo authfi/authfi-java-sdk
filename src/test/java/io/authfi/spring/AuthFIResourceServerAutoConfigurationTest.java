@@ -25,6 +25,8 @@ class AuthFIResourceServerAutoConfigurationTest {
 
     private static final String ISSUER_URI = "spring.security.oauth2.resourceserver.jwt.issuer-uri=";
 
+    private static final String JWK_SET_URI = "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=";
+
     private static AutoConfigurations authfi() {
         var loader = AuthFIResourceServerAutoConfigurationTest.class.getClassLoader();
         return AutoConfigurations.of(StreamSupport.stream(ImportCandidates.load(AutoConfiguration.class, loader).spliterator(), false)
@@ -95,6 +97,42 @@ class AuthFIResourceServerAutoConfigurationTest {
             assertFalse(context.containsBean("authfiJwtDecoder"));
             assertFalse(context.containsBean("authfiJwtAuthenticationConverter"));
         });
+    }
+
+    @Test
+    void anUnresolvedPlaceholderIsNoAudience() {
+        failsAskingForTheAudience("authfi.tenant=acme", "authfi.audience=${AUTHFI_AUDIENCE}");
+        failsAskingForTheAudience(ISSUER_URI + "https://acme.authfi.io", "authfi.audience=api_orders,${SECOND_AUDIENCE}");
+    }
+
+    @Test
+    void anAuthfiJwkSetUriWithoutAudienceFailsAtStartup() {
+        for (String uri : List.of("https://acme.authfi.io/.well-known/jwks.json",
+                "https://ACME.AuthFI.io:443/.well-known/jwks.json", "https://api.authfi.io/acme/.well-known/jwks.json")) {
+            failsAskingForTheAudience(JWK_SET_URI + uri);
+            failsAskingForTheAudience(JWK_SET_URI + uri, "authfi.tenant=acme");
+        }
+    }
+
+    @Test
+    void anAuthfiJwkSetUriGetsTheSdkDecoder() {
+        app(JWK_SET_URI + "https://acme.authfi.io/.well-known/jwks.json", "authfi.audience=api_orders").run(context -> {
+            assertNull(context.getStartupFailure());
+            assertTrue(context.containsBean("authfiJwtDecoder"));
+            // {"alg":"RS256","typ":"JWT"}.{}.x : an ID token is refused before any key is fetched.
+            var refusal = assertThrows(BadJwtException.class,
+                () -> context.getBean(JwtDecoder.class).decode("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.e30.eA"));
+            assertTrue(refusal.getMessage().contains("token_not_access_token"), refusal.getMessage());
+        });
+    }
+
+    @Test
+    void aJwkSetUriOfAnotherTenantOrBesideAnotherIssuerFailsAtStartup() {
+        String jwks = JWK_SET_URI + "https://other.authfi.io/.well-known/jwks.json";
+        app(jwks, "authfi.tenant=acme", "authfi.audience=api_orders")
+            .run(context -> assertNotNull(context.getStartupFailure()));
+        app(jwks, "authfi.audience=api_orders", ISSUER_URI + "https://login.example.com")
+            .run(context -> assertNotNull(context.getStartupFailure()));
     }
 
     @Test
