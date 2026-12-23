@@ -67,7 +67,34 @@
             <version>1.87</version>
         </dependency>
 
+        <!-- Only a reactive (WebFlux) application needs it, and such an application already has it. -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>3.6.6</version>
+            <optional>true</optional>
+        </dependency>
+
         <!-- Test -->
+        <!-- A real Spring Boot resource server, to test the documented setup end to end. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <version>3.3.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+            <version>3.3.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+            <version>3.3.0</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Nimbus needs Tink to generate and sign Ed25519 keys in tests; verification does not use it. -->
         <dependency>
             <groupId>com.google.crypto.tink</groupId>
@@ -85,6 +112,13 @@
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
             <version>5.12.0</version>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webflux</artifactId>
+            <version>6.1.8</version>
             <scope>test</scope>
         </dependency>
 

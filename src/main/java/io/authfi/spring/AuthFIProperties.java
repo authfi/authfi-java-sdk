@@ -1,5 +1,7 @@
 package io.authfi.spring;
 
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
 /**
  * Spring Boot configuration properties for AuthFI.
  *
@@ -28,10 +30,13 @@ package io.authfi.spring;
  *     enabled: true
  * </pre>
  */
+@ConfigurationProperties(prefix = "authfi")
 public class AuthFIProperties {
 
     private String tenant;
     private String apiKey;
+    /** The audience(s) of this API; a resource server needs at least one. */
+    private java.util.List<String> audience = java.util.List.of();
     private String clientId;
     private String clientSecret;
     private String baseUrl = "https://api.authfi.io";
@@ -43,6 +48,9 @@ public class AuthFIProperties {
 
     public String getApiKey() { return apiKey; }
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
+
+    public java.util.List<String> getAudience() { return audience; }
+    public void setAudience(java.util.List<String> audience) { this.audience = audience; }
 
     public String getClientId() { return clientId; }
     public void setClientId(String clientId) { this.clientId = clientId; }

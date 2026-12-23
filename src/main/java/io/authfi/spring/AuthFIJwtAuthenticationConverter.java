@@ -21,7 +21,7 @@ import java.util.List;
  *   <li>{@code roles[]} claim → authority per item with {@code ROLE_} prefix (so {@code hasRole('admin')} matches).
  * </ul>
  *
- * Wire into Spring Security via {@link AuthFIAutoConfiguration} (automatic when this class is on the classpath
+ * Wire into Spring Security via {@link AuthFIResourceServerAutoConfiguration} (automatic when this class is on the classpath
  * alongside {@code spring-security-oauth2-resource-server}) or manually:
  *
  * <pre>
