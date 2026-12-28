@@ -215,8 +215,9 @@ public class HttpTransport {
      * Fetch (or return cached) the agent's access token via client_credentials
      * against /{tenant}/v1/agents/token. Also populates {@link #agentCapabilities()}.
      *
-     * <p>After a failure the same failure is thrown, without a request, until the agent's wait ends: 5 s, doubling, to
-     * 5 minutes after a refusal.
+     * <p>After a failure that failure is held: it is thrown again, without a request, until the agent's wait ends: 5 s,
+     * doubling, to 5 minutes after a refusal. When the platform could not answer, a token that is still valid is
+     * returned instead.
      */
     public String agentToken() {
         if (cachedAgentToken != null && System.currentTimeMillis() / 1000 < agentTokenExpiry - 60) {
@@ -233,10 +234,30 @@ public class HttpTransport {
                     + "An agent registered with a public JWK is issued no secret.", 401);
         }
 
-        AgentTokenWait wait = AgentTokenWait.of(agentTokenUrl() + " " + config.agentId() + " " + (config.hasAgentKey()
-            ? config.agentKeyId() + " " + config.agentPrivateKey().hashCode() : config.agentSecret().hashCode()));
-        wait.check();
+        try {
+            return requestAgentToken();
+        } catch (AuthFIException e) {
+            String held = cachedAgentToken;
+            boolean interrupted = Thread.currentThread().isInterrupted();
+            if (!interrupted && held != null && e.getStatus() >= 500 && System.currentTimeMillis() / 1000 < agentTokenExpiry) {
+                return held;
+            }
+            throw e;
+        }
+    }
 
+    private String requestAgentToken() {
+        AgentTokenWait wait = AgentTokenWait.of(agentTokenUrl(), config.agentId(), config.hasAgentKey()
+            ? "key " + config.agentKeyId() + " " + config.agentPrivateKey() : "secret " + config.agentSecret());
+        long ticket = wait.check();
+        try {
+            return sendAgentTokenRequest(wait, ticket);
+        } finally {
+            wait.release(ticket);
+        }
+    }
+
+    private String sendAgentTokenRequest(AgentTokenWait wait, long ticket) {
         String body = "grant_type=client_credentials"
             + "&client_id=" + URLEncoder.encode(config.agentId(), StandardCharsets.UTF_8);
 
@@ -265,28 +286,28 @@ public class HttpTransport {
             var res = client.send(req, HttpResponse.BodyHandlers.ofString());
             if (res.statusCode() >= 400) {
                 var failure = new AuthFIException("Agent token request failed: " + config.scrub(res.body()), res.statusCode());
-                wait.failed(failure, res.statusCode() < 500, retryAfterSeconds(res));
+                wait.failed(failure, res.statusCode() < 500, retryAfterSeconds(res), ticket);
                 throw failure;
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> tokenMap = gson.fromJson(res.body(), Map.class);
-            cachedAgentToken = (String) tokenMap.get("access_token");
+            String token = (String) tokenMap.get("access_token");
             Number expiresIn = (Number) tokenMap.getOrDefault("expires_in", 3600);
+            Set<String> capabilities = tokenMap.get("capabilities") instanceof List<?> capList
+                ? Set.copyOf(capList.stream().map(Object::toString).toList()) : cachedAgentCapabilities;
+            cachedAgentToken = token;
             agentTokenExpiry = System.currentTimeMillis() / 1000 + expiresIn.longValue();
+            cachedAgentCapabilities = capabilities;
             wait.succeeded();
-
-            Object caps = tokenMap.get("capabilities");
-            if (caps instanceof List<?> capList) {
-                cachedAgentCapabilities = Set.copyOf(
-                    capList.stream().map(Object::toString).toList()
-                );
-            }
-            return cachedAgentToken;
+            return token;
         } catch (AuthFIException e) {
             throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AuthFIException("Agent token request interrupted", e);
         } catch (Exception e) {
             var failure = new AuthFIException("Agent token request failed", e);
-            wait.failed(failure, false, 0);
+            wait.failed(failure, false, 0, ticket);
             throw failure;
         }
     }

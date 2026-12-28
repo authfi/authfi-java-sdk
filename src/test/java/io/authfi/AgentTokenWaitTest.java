@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -22,6 +25,9 @@ class AgentTokenWaitTest {
     private final AtomicInteger asked = new AtomicInteger();
     private HttpServer server;
     private volatile int status = 401;
+    private volatile String retryAfter;
+    private volatile int expiresIn = 3600;
+    private volatile CountDownLatch slow;
 
     @BeforeEach
     void start() throws Exception {
@@ -30,7 +36,16 @@ class AgentTokenWaitTest {
         server.createContext("/.well-known/", ex -> answer(ex, 200, "{\"issuer\":\"" + base + "\",\"token_endpoint\":\"" + base + "/oauth/token\"}"));
         server.createContext("/oauth/token", ex -> {
             asked.incrementAndGet();
-            answer(ex, status, status == 200 ? "{\"access_token\":\"tok-1\",\"expires_in\":3600}" : "{\"error\":\"invalid_client\"}");
+            if (slow != null) {
+                slow.countDown();
+                try {
+                    Thread.sleep(3_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (retryAfter != null) ex.getResponseHeaders().set("Retry-After", retryAfter);
+            answer(ex, status, status == 200 ? "{\"access_token\":\"tok-1\",\"expires_in\":" + expiresIn + "}" : "{\"error\":\"invalid_client\"}");
         });
         server.start();
     }
@@ -81,8 +96,8 @@ class AgentTokenWaitTest {
     @Test
     void theWaitDoublesUpToFiveMinutes() {
         for (long seconds : new long[]{5, 10, 20, 40, 80, 160, 300, 300}) {
-            wait.check();
-            wait.failed(refusal(401), true, 0);
+            long ticket = wait.check();
+            wait.failed(refusal(401), true, 0, ticket);
             now.addAndGet(seconds * 1000 - 1);
             var held = assertThrows(AuthFIException.class, wait::check);
             assertEquals("invalid_client", held.getCode());
@@ -94,8 +109,7 @@ class AgentTokenWaitTest {
     @Test
     void aPlatformThatCannotAnswerIsAskedAgainSooner() {
         for (int i = 0; i < 10; i++) {
-            wait.check();
-            wait.failed(refusal(503), false, 0);
+            wait.failed(refusal(503), false, 0, wait.check());
             now.addAndGet(30_000);
         }
         wait.check();
@@ -103,12 +117,11 @@ class AgentTokenWaitTest {
 
     @Test
     void aLongerRetryAfterIsFollowedAndAShorterOneIsNot() {
-        wait.failed(refusal(429), true, 90);
+        wait.failed(refusal(429), true, 90, 0);
         now.addAndGet(89_999);
         assertThrows(AuthFIException.class, wait::check);
         now.addAndGet(1);
-        wait.check();
-        wait.failed(refusal(429), true, 1);
+        wait.failed(refusal(429), true, 1, wait.check());
         now.addAndGet(9_999);
         assertThrows(AuthFIException.class, wait::check);
         now.addAndGet(1);
@@ -117,14 +130,86 @@ class AgentTokenWaitTest {
 
     @Test
     void oneCallerAsksWhenTheWaitEndsAndASuccessForgetsTheFailures() {
-        wait.failed(refusal(401), true, 0);
+        wait.failed(refusal(401), true, 0, 0);
         now.addAndGet(5_000);
         wait.check();
         assertThrows(AuthFIException.class, wait::check);
         wait.succeeded();
         wait.check();
-        wait.failed(refusal(401), true, 0);
+        wait.failed(refusal(401), true, 0, 0);
         now.addAndGet(5_000);
         wait.check();
+    }
+
+    @Test
+    void aLongerRetryAfterOnA503IsFollowed() {
+        status = 503;
+        retryAfter = "120";
+        var http = transport("s-503");
+        assertThrows(AuthFIException.class, http::agentToken);
+        var held = assertThrows(AuthFIException.class, http::agentToken);
+        assertTrue(held.getMessage().contains("in 120s") || held.getMessage().contains("in 119s"), held.getMessage());
+        assertEquals(1, asked.get());
+        assertNotNull(held.getCause());
+    }
+
+    @Test
+    void anInterruptStartsNoWaitAndKeepsTheFlag() throws Exception {
+        slow = new CountDownLatch(1);
+        var http = transport("s-interrupt");
+        var flagged = new AtomicBoolean();
+        var thread = new Thread(() -> {
+            assertThrows(AuthFIException.class, http::agentToken);
+            flagged.set(Thread.currentThread().isInterrupted());
+        });
+        thread.start();
+        assertTrue(slow.await(10, TimeUnit.SECONDS));
+        thread.interrupt();
+        thread.join(10_000);
+        assertTrue(flagged.get());
+        slow = null;
+        status = 200;
+        assertEquals("tok-1", transport("s-interrupt").agentToken());
+    }
+
+    @Test
+    void anAttemptThatEndsBeforeItSendsHoldsNobody() {
+        wait.failed(refusal(401), true, 0, 0);
+        now.addAndGet(5_000);
+        long ticket = wait.check();
+        assertThrows(AuthFIException.class, wait::check);
+        wait.release(ticket);
+        long next = wait.check();
+        wait.failed(refusal(401), true, 0, next);
+        wait.release(ticket); // an attempt that is over says nothing about a later one
+        now.addAndGet(9_999);
+        assertThrows(AuthFIException.class, wait::check);
+    }
+
+    @Test
+    void credentialsWithTheSameHashCodeDoNotShareAWait() {
+        assertEquals("s-Aa".hashCode(), "s-BB".hashCode());
+        assertThrows(AuthFIException.class, () -> transport("s-Aa").agentToken());
+        status = 200;
+        assertEquals("tok-1", transport("s-BB").agentToken());
+    }
+
+    @Test
+    void aTokenThatIsStillValidIsServedWhileThePlatformCannotAnswerButNotAfterARefusal() {
+        status = 200;
+        expiresIn = 50; // inside the last minute, so every call asks for a new one
+        var http = transport("s-valid");
+        assertEquals("tok-1", http.agentToken());
+        status = 503;
+        assertEquals("tok-1", http.agentToken());
+        assertEquals("tok-1", http.agentToken());
+        assertEquals(2, asked.get());
+
+        var refused = transport("s-refused");
+        status = 200;
+        refused.agentToken();
+        status = 401;
+        assertThrows(AuthFIException.class, refused::agentToken);
+        assertThrows(AuthFIException.class, refused::agentToken);
     }
 }

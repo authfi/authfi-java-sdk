@@ -8,8 +8,10 @@ before 1.0 a minor version may break, but only with an entry here.
 ### Changed
 
 - An agent whose token request fails waits before it asks again: 5 s, doubling with jitter, to 5 minutes after a
-  refusal and 30 s when the platform could not answer. A longer `Retry-After` is followed. Until then the same
-  exception is thrown and no request is sent. Every `AuthFI` the process makes for the same agent shares the wait.
+  refusal and 30 s when the platform could not answer. A longer `Retry-After` is followed, up to 5 minutes.
+  Until then the failure is thrown again, saying when the next request is allowed, and no request is sent. Every
+  `AuthFI` the process makes for the same agent and credential shares the wait. When the platform could not answer, a
+  token that is still valid is returned instead of the failure.
 
 ## 0.4.1
 

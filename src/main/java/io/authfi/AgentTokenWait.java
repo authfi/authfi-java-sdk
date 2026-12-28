@@ -1,5 +1,10 @@
 package io.authfi;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
@@ -28,44 +33,71 @@ final class AgentTokenWait {
         }
     };
 
+    private static final byte[] PROCESS_SALT = new byte[32];
+
+    static {
+        new SecureRandom().nextBytes(PROCESS_SALT);
+    }
+
     private final LongSupplier millis;
     private final DoubleSupplier random;
     private int failures;
     private long until;
     private AuthFIException error;
-    private boolean asking;
+    /** Moves with every wait given and every attempt let through after a failure. */
+    private long round;
 
     AgentTokenWait(LongSupplier millis, DoubleSupplier random) {
         this.millis = millis;
         this.random = random;
     }
 
-    /** This process's wait for {@code who}: the agent, where it asks, and a fingerprint of its credential. */
-    static AgentTokenWait of(String who) {
+    /** This process's wait for the agent {@code agentId} that asks at {@code endpoint} with {@code credential}. */
+    static AgentTokenWait of(String endpoint, String agentId, String credential) {
+        String who = nameOf(endpoint, agentId, credential);
         synchronized (WAITS) {
             return WAITS.computeIfAbsent(who, k ->
                 new AgentTokenWait(() -> System.nanoTime() / 1_000_000L, () -> ThreadLocalRandom.current().nextDouble()));
         }
     }
 
-    /** Throws the held failure while the wait lasts; returns when a request may be sent. */
-    synchronized void check() {
-        if (error == null) return;
+    /** SHA-256 over this process's salt and each part with its length: it names the parts and shows none of them. */
+    private static String nameOf(String... parts) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(PROCESS_SALT);
+            for (String part : parts) {
+                byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
+                digest.update((bytes.length + ":").getBytes(StandardCharsets.UTF_8));
+                digest.update(bytes);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every Java platform has SHA-256", e);
+        }
+    }
+
+    /**
+     * Throws the held failure while the wait lasts; returns the attempt's ticket when a request may be sent. The caller
+     * gives the ticket to {@link #failed}, and to {@link #release} when the attempt is over.
+     */
+    synchronized long check() {
+        if (error == null) return 0;
         long now = millis.getAsLong();
         if (now >= until) {
             until = now + UNAVAILABLE_MAX_MS;
-            asking = true;
-            return;
+            return ++round;
         }
-        throw new AuthFIException(error.getMessage() + " [held: no request was sent; the next attempt is allowed in "
+        var held = new AuthFIException(error.getMessage() + " [held: no request was sent; the next attempt is allowed in "
             + (until - now + 999) / 1000 + "s]", error.getStatus(), error.getCode());
+        held.initCause(error);
+        throw held;
     }
 
     /** Starts or extends the wait after a request failed. {@code retryAfterSeconds} is 0 when the answer named none. */
-    synchronized void failed(AuthFIException failure, boolean refused, long retryAfterSeconds) {
+    synchronized void failed(AuthFIException failure, boolean refused, long retryAfterSeconds, long ticket) {
         long now = millis.getAsLong();
-        boolean asked = asking;
-        asking = false;
+        boolean asked = ticket != 0 && ticket == round;
         if (error != null && !asked && now < until) {
             return; // sent before another caller's failure, which already started the wait
         }
@@ -75,6 +107,12 @@ final class AgentTokenWait {
         long wait = (long) (ceiling * (0.5 + 0.5 * random.getAsDouble()));
         until = now + Math.max(wait, Math.min(retryAfterSeconds, REFUSED_MAX_MS / 1000) * 1000);
         error = failure;
+        round++;
+    }
+
+    /** Lets another caller ask at once when the attempt of {@code ticket} ended with no answer to record. */
+    synchronized void release(long ticket) {
+        if (ticket != 0 && ticket == round) until = millis.getAsLong();
     }
 
     /** Forgets every failure. */
@@ -82,6 +120,5 @@ final class AgentTokenWait {
         failures = 0;
         until = 0;
         error = null;
-        asking = false;
     }
 }
