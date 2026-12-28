@@ -3,6 +3,14 @@
 All notable changes to this library (`io.authfi:authfi-sdk`). It follows [Semantic Versioning](https://semver.org):
 before 1.0 a minor version may break, but only with an entry here.
 
+## Unreleased
+
+### Changed
+
+- An agent whose token request fails waits before it asks again: 5 s, doubling with jitter, to 5 minutes after a
+  refusal and 30 s when the platform could not answer. A longer `Retry-After` is followed. Until then the same
+  exception is thrown and no request is sent. Every `AuthFI` the process makes for the same agent shares the wait.
+
 ## 0.4.1
 
 The first release on Maven Central since 0.3.1. Upgrading from 0.3.x: see [UPGRADING.md](UPGRADING.md).

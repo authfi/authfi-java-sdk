@@ -214,6 +214,9 @@ public class HttpTransport {
     /**
      * Fetch (or return cached) the agent's access token via client_credentials
      * against /{tenant}/v1/agents/token. Also populates {@link #agentCapabilities()}.
+     *
+     * <p>After a failure the same failure is thrown, without a request, until the agent's wait ends: 5 s, doubling, to
+     * 5 minutes after a refusal.
      */
     public String agentToken() {
         if (cachedAgentToken != null && System.currentTimeMillis() / 1000 < agentTokenExpiry - 60) {
@@ -229,6 +232,10 @@ public class HttpTransport {
                     + "(private_key_jwt, what the platform advertises) or, for a legacy agent, a secret. "
                     + "An agent registered with a public JWK is issued no secret.", 401);
         }
+
+        AgentTokenWait wait = AgentTokenWait.of(agentTokenUrl() + " " + config.agentId() + " " + (config.hasAgentKey()
+            ? config.agentKeyId() + " " + config.agentPrivateKey().hashCode() : config.agentSecret().hashCode()));
+        wait.check();
 
         String body = "grant_type=client_credentials"
             + "&client_id=" + URLEncoder.encode(config.agentId(), StandardCharsets.UTF_8);
@@ -257,13 +264,16 @@ public class HttpTransport {
         try {
             var res = client.send(req, HttpResponse.BodyHandlers.ofString());
             if (res.statusCode() >= 400) {
-                throw new AuthFIException("Agent token request failed: " + config.scrub(res.body()), res.statusCode());
+                var failure = new AuthFIException("Agent token request failed: " + config.scrub(res.body()), res.statusCode());
+                wait.failed(failure, res.statusCode() < 500, retryAfterSeconds(res));
+                throw failure;
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> tokenMap = gson.fromJson(res.body(), Map.class);
             cachedAgentToken = (String) tokenMap.get("access_token");
             Number expiresIn = (Number) tokenMap.getOrDefault("expires_in", 3600);
             agentTokenExpiry = System.currentTimeMillis() / 1000 + expiresIn.longValue();
+            wait.succeeded();
 
             Object caps = tokenMap.get("capabilities");
             if (caps instanceof List<?> capList) {
@@ -275,8 +285,16 @@ public class HttpTransport {
         } catch (AuthFIException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthFIException("Agent token request failed", e);
+            var failure = new AuthFIException("Agent token request failed", e);
+            wait.failed(failure, false, 0);
+            throw failure;
         }
+    }
+
+    /** The seconds of a {@code Retry-After}; 0 when there is none or it is not a number of seconds. */
+    private static long retryAfterSeconds(HttpResponse<?> res) {
+        return res.headers().firstValue("Retry-After").map(String::trim)
+            .filter(v -> v.matches("\\d{1,9}")).map(Long::parseLong).orElse(0L);
     }
 
     /**
